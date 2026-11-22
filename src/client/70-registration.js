@@ -423,34 +423,70 @@
         })()
 
         /**
-         * The final answer inside one Chat snapshot: the last non-empty
-         * Assistant text row, in anchor order. Assistant rows are
-         * `kind: 'assistant-step'` and their prose is the `text` blocks; the
-         * last one is the answer the turn closed with. The navigation preview
-         * is deliberately not used — it is bounded and loses the answer.
+         * The prose of one Assistant row: its `text` blocks joined in order.
+         * Reasoning and tool-call blocks are not part of a written report.
+         * @param row - one Chat row.
+         * @returns the trimmed text; '' when the row carries none.
+         */
+        const answerTextOf = (row) => {
+          const blocks = row?.data?.blocks
+          if (!Array.isArray(blocks)) return ''
+          return blocks
+            .filter(block => block !== null && typeof block === 'object'
+              && block.kind === 'text' && typeof block.text === 'string')
+            .map(block => block.text)
+            .join('')
+            .trim()
+        }
+
+        /**
+         * Read the materialized rows of one Chat snapshot, without throwing.
+         * A hidden row is included: folded process output still carries the
+         * answer and the tool calls.
+         * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
+         * @returns the rows; [] when the snapshot is absent or unreadable.
+         */
+        const chatRowsOf = (snapshot) => {
+          const store = snapshot?.nodes
+          if (store === null || store === undefined || typeof store.values !== 'function') return []
+          try {
+            return Array.from(store.values())
+          } catch {
+            return []
+          }
+        }
+
+        /**
+         * The Turn one Chat row belongs to. A settled Tool result drops the
+         * Turn from its payload, so the row's engine-owned Location carries it;
+         * Assistant rows and running Tool calls also publish it in their data.
+         * @param row - one Chat row.
+         * @returns the Turn number, or undefined when the row has none.
+         */
+        const turnOfRow = (row) => {
+          const data = row?.data
+          if (typeof data?.turn === 'number') return data.turn
+          if (typeof data?.root?.turn === 'number') return data.root.turn
+          const location = row?.location
+          if (location !== null && typeof location === 'object') {
+            if (location.kind === 'step' && typeof location.turn?.turn === 'number') return location.turn.turn
+            if (location.kind === 'turn' && typeof location.turn?.turn === 'number') return location.turn.turn
+          }
+          return undefined
+        }
+
+        /**
+         * The last non-empty Assistant text row of a snapshot, in anchor order.
+         * The navigation preview is deliberately not used — it is bounded and
+         * loses the answer.
          * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
          * @returns the trimmed answer text, or undefined when there is none.
          */
         const finalAnswerOf = (snapshot) => {
-          const store = snapshot?.nodes
-          if (store === null || store === undefined || typeof store.values !== 'function') return undefined
-          let rows
-          try {
-            rows = Array.from(store.values())
-          } catch {
-            return undefined
-          }
           const answers = []
-          for (const row of rows) {
-            if (row === null || row === undefined || row.kind !== 'assistant-step') continue
-            const blocks = row.data?.blocks
-            if (!Array.isArray(blocks)) continue
-            const text = blocks
-              .filter(block => block !== null && typeof block === 'object'
-                && block.kind === 'text' && typeof block.text === 'string')
-              .map(block => block.text)
-              .join('')
-              .trim()
+          for (const row of chatRowsOf(snapshot)) {
+            if (row === null || row === undefined || row.kind !== CHAT_ASSISTANT_KIND) continue
+            const text = answerTextOf(row)
             if (text === '') continue
             answers.push({ anchor: num(row.anchorSeq), text })
           }
@@ -460,34 +496,123 @@
         }
 
         /**
-         * The final answer inside one Chat target, read without throwing.
+         * The Turn in which one task was completed, read from the owning
+         * agent's own chat.
+         *
+         * A Task record carries no report, so the shipped Team tool is the only
+         * durable link between a task and what its owner wrote: the completion
+         * is a `team_task_update` call whose arguments name the task id and the
+         * `complete` action, and that call belongs to exactly one Turn. The
+         * newest matching call wins, so a reopened and completed again task
+         * reports its last run.
+         * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
+         * @param taskId - the Team task id.
+         * @returns the Turn number, or undefined when that call is outside the
+         *   loaded history window (the page is bounded, so an old task can
+         *   have left it).
+         */
+        const completionTurnOf = (snapshot, taskId) => {
+          if (typeof taskId !== 'string' || taskId === '') return undefined
+          let found
+          for (const row of chatRowsOf(snapshot)) {
+            if (row === null || typeof row !== 'object' || row.kind !== CHAT_TOOL_KIND) continue
+            const root = row.data?.root
+            if (root === null || typeof root !== 'object') continue
+            const raw = typeof root.call?.argsRaw === 'string' && root.call.argsRaw !== ''
+              ? root.call.argsRaw
+              : (typeof root.argsRaw === 'string' ? root.argsRaw : '')
+            if (raw === '') continue
+            let args
+            try {
+              args = JSON.parse(raw)
+            } catch {
+              continue
+            }
+            if (args === null || typeof args !== 'object') continue
+            if (args.action !== TASK_COMPLETE_ACTION || args.task_id !== taskId) continue
+            const turn = turnOfRow(row)
+            if (turn === undefined) continue
+            const anchor = num(row.anchorSeq)
+            if (found === undefined || anchor >= found.anchor) found = { anchor, turn }
+          }
+          return found?.turn
+        }
+
+        /**
+         * The closing answer of one Turn: the last non-empty Assistant text row
+         * of that Turn, in anchor order. That is the message the agent wrote as
+         * the report for the work it finished in the Turn.
+         * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
+         * @param turn - the Turn number.
+         * @returns the trimmed answer text, or undefined when the Turn has none.
+         */
+        const turnAnswerOf = (snapshot, turn) => {
+          const answers = []
+          for (const row of chatRowsOf(snapshot)) {
+            if (row === null || row === undefined || row.kind !== CHAT_ASSISTANT_KIND) continue
+            if (turnOfRow(row) !== turn) continue
+            const text = answerTextOf(row)
+            if (text === '') continue
+            answers.push({ anchor: num(row.anchorSeq), text })
+          }
+          if (answers.length === 0) return undefined
+          answers.sort((left, right) => left.anchor - right.anchor)
+          return answers[answers.length - 1].text
+        }
+
+        /**
+         * The report one task owns. A task whose completion call is in the
+         * loaded chat window reports that Turn's closing answer and only it, so
+         * several tasks of one agent each get their own message instead of the
+         * agent's newest one; a Turn that produced no text reports nothing
+         * rather than another task's answer. When the completion call has left
+         * the bounded history page, the agent's latest answer is the only
+         * evidence left, so the board keeps showing it.
+         * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
+         * @param taskId - the Team task id.
+         * @returns the trimmed report text, or undefined.
+         */
+        const taskAnswerOf = (snapshot, taskId) => {
+          const turn = completionTurnOf(snapshot, taskId)
+          if (turn === undefined) return finalAnswerOf(snapshot)
+          return turnAnswerOf(snapshot, turn)
+        }
+
+        /**
+         * The answer inside one Chat target, read without throwing.
          * @param chat - the Chat target source from `assembly.target('chat')`.
+         * @param taskId - the Team task id whose report is wanted, or undefined
+         *   for the agent's latest answer.
          * @returns the answer text, or undefined when the target is absent,
          *   unreadable or still empty.
          */
-        const chatAnswerOf = (chat) => {
+        const chatAnswerOf = (chat, taskId) => {
           try {
-            return finalAnswerOf(chat?.getSnapshot?.())
+            const snapshot = chat?.getSnapshot?.()
+            return taskId === undefined ? finalAnswerOf(snapshot) : taskAnswerOf(snapshot, taskId)
           } catch {
             return undefined
           }
         }
 
         /**
-         * Wait for one Chat target to publish a non-empty answer.
+         * Wait for one Chat target to publish a non-empty answer for the
+         * requested task.
          *
          * Retaining a never-opened agent starts its history opening in the
          * background, so the first synchronous snapshot is empty. Subscribing
          * to the target activates its view builder and wakes the caller on the
          * first conversation publication; the caller therefore settles on the
-         * first answer, the initial open's failure, or the bounded timeout. The
-         * wait is one-shot and never rejects; the caller releases the retained
-         * reference in its own `finally`.
+         * first answer this task owns, the initial open's failure, or the
+         * bounded timeout. The wait is one-shot and never rejects; the caller
+         * releases the retained reference in its own `finally`.
          * @param chat - the Chat target source.
          * @param reference - the retained Session reference; its `ready` may fail.
+         * @param taskId - the Team task id whose report is wanted, or undefined
+         *   for the agent's latest answer.
          * @returns the answer text, or undefined.
          */
-        const waitForChatAnswer = (chat, reference) => new Promise(resolve => {
+        const waitForChatAnswer = (chat, reference, taskId) => new Promise(resolve => {
           let settled = false
           let off
           let timer
@@ -503,7 +628,7 @@
             resolve(value)
           }
           const read = () => {
-            const answer = chatAnswerOf(chat)
+            const answer = chatAnswerOf(chat, taskId)
             if (answer !== undefined) finish(answer)
             return answer
           }
@@ -526,7 +651,7 @@
           // A builder may fill synchronously inside subscribe.
           if (read() !== undefined) return
           if (typeof setTimeout === 'function') {
-            timer = setTimeout(() => { finish(chatAnswerOf(chat)) }, REPORT_WAIT_MS)
+            timer = setTimeout(() => { finish(chatAnswerOf(chat, taskId)) }, REPORT_WAIT_MS)
           }
           const ready = reference === undefined || reference === null ? undefined : reference.ready
           if (ready !== null && typeof ready === 'object' && typeof ready.then === 'function') {
@@ -541,19 +666,24 @@
         })
 
         /**
-         * Read a subagent's final answer from its chat, without opening a tab.
+         * Read one task's report from its owner's chat, without opening a tab.
+         *
          * The task record carries no report, so the answer is read from the
-         * live conversation: retain the session, resolve its Chat target, read
-         * the snapshot once, and — because a never-opened session's history is
-         * still opening, so that first snapshot is empty — wait briefly for the
-         * target to publish its first non-empty answer. The retained reference
-         * is released in `finally`. A missing service, an unopened session, an
+         * live conversation: retain the session, resolve its Chat target, and
+         * pick the closing answer of the Turn that completed this task. That
+         * link is what keeps two tasks of one agent from sharing the agent's
+         * newest message. A never-opened session's history is still opening, so
+         * the first snapshot is empty; the read then waits briefly for the
+         * target to publish an answer for this task. The retained reference is
+         * released in `finally`. A missing service, an unopened session, an
          * open that fails or a timeout resolves to undefined rather than
          * rejecting, so the dialog shows its empty state.
          * @param agentId - the owner session id.
-         * @returns the final answer text, or undefined.
+         * @param taskId - the Team task id whose report is wanted; omitted only
+         *   asks for the agent's latest answer.
+         * @returns the report text, or undefined.
          */
-        const loadAgentReport = async (agentId) => {
+        const loadAgentReport = async (agentId, taskId) => {
           let reference
           try {
             if (typeof agentId !== 'string' || agentId === '') return undefined
@@ -574,10 +704,10 @@
             if (assembly === null || assembly === undefined || typeof assembly.target !== 'function') return undefined
             const chat = assembly.target('chat')
             if (chat === null || chat === undefined || typeof chat.getSnapshot !== 'function') return undefined
-            const immediate = chatAnswerOf(chat)
+            const immediate = chatAnswerOf(chat, taskId)
             if (immediate !== undefined) return immediate
             if (typeof chat.subscribe !== 'function') return undefined
-            return await waitForChatAnswer(chat, reference)
+            return await waitForChatAnswer(chat, reference, taskId)
           } catch {
             // The report is optional context; a failure is an empty tab.
             return undefined

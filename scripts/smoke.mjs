@@ -614,8 +614,8 @@ const props = {
     subscribeJobs: listener => fakeJobs.subscribe(listener),
     openAgent: (agentId, target) => { opened.push([agentId, target]) },
     openFileLink: (sessionId, path) => { openedFiles.push([sessionId, path]) },
-    loadAgentReport: async (agentId) => {
-      reportCalls.push(agentId)
+    loadAgentReport: async (agentId, taskId) => {
+      reportCalls.push([agentId, taskId])
       return agentId === 'session-a' ? 'Final answer from builder.' : undefined
     },
     agentLabel: (key, fallback) => fallback,
@@ -1187,7 +1187,8 @@ check(descriptionTab?.props?.role === 'tab' && descriptionTab.props['aria-select
 check(reportTab?.props?.['aria-selected'] === 'false', 'the Report tab does not start unselected')
 reportTab?.props?.onClick?.()
 for (let flush = 0; flush < 4; flush += 1) await new Promise(resolve => setTimeout(resolve, 0))
-check(reportCalls.includes('session-a'), 'opening an owned task did not request its report')
+check(reportCalls.some(call => call[0] === 'session-a' && call[1] === 'task-1'),
+  'opening an owned task did not request the report for that task')
 resetHooks()
 const reportTree = tabBody(props)
 const reportView = surface(reportTree)
@@ -2774,6 +2775,20 @@ reportState.projectionsBySession.root.values.agentTeam.tasks.push({
   ownerName: 'reporter',
   writeScopeWarnings: [],
 })
+// A second task for the same agent: each task keeps its own Report.
+reportState.projectionsBySession.root.values.agentTeam.tasks.push({
+  id: 'task-report-2',
+  revision: 1,
+  subject: 'Second report task',
+  description: '',
+  status: 'completed',
+  blockedBy: [],
+  writeScopes: [],
+  ready: true,
+  ownerId: 'session-report',
+  ownerName: 'reporter',
+  writeScopeWarnings: [],
+})
 
 /** Mount the board, open one task, and leave the task dialog on its Report tab. */
 const openTaskReport = (taskId, loadAgentReport) => {
@@ -2832,6 +2847,27 @@ check(surface(emptyReportPanel).texts.includes('reportEmptyNote'),
   'the empty Report state has no explanation')
 check(surface(emptyReportPanel).texts.includes('agentOpen'),
   'the empty Report state has no open-chat fallback')
+
+// Two tasks of one agent: each Report tab reads its own task, never the
+// agent's newest message. A task-blind reader receives no task id and answers
+// with the latest message, which is exactly the regression this covers.
+const taskAwareReport = async (_agentId, taskId) => (typeof taskId === 'string'
+  ? 'Own report for ' + taskId
+  : 'Latest agent message.')
+const ownReportTextOf = async (taskId) => {
+  const mounted = openTaskReport(taskId, taskAwareReport)
+  for (let flush = 0; flush < 6; flush += 1) await new Promise(resolve => setTimeout(resolve, 0))
+  resetHooks()
+  const view = surface(tabBody(mounted.props))
+  const panel = view.nodes.find(node => node.props?.['data-tabpanel'] === 'report')
+  return panel === undefined ? '' : surface(panel).joined
+}
+const firstOwnReport = await ownReportTextOf('task-report')
+check(firstOwnReport.includes('Own report for task-report'),
+  'the first task did not show its own report: ' + firstOwnReport.slice(0, 200))
+const secondOwnReport = await ownReportTextOf('task-report-2')
+check(secondOwnReport.includes('Own report for task-report-2'),
+  'the second task of the same agent did not show its own report: ' + secondOwnReport.slice(0, 200))
 
 /* --- Safe Markdown in the description and the report ------------------- */
 
@@ -3303,6 +3339,86 @@ ctx.get = () => undefined
 check(await boardServices.loadAgentReport('session-a') === undefined,
   'a missing sessions service rejected')
 check(await boardServices.loadAgentReport('') === undefined, 'an empty owner id rejected')
+
+/* --- Per-task reports: the completion Turn picks the answer ------------- */
+
+// One agent, several tasks: the completion call names the task and belongs to
+// one Turn, so that Turn's closing answer is that task's report. A task with
+// no text in its Turn reports nothing instead of the agent's newest message;
+// only a task whose completion left the bounded history page falls back.
+const perTaskState = { releaseCount: 0 }
+const perTaskAnswer = (anchorSeq, turn, text) => ({
+  kind: 'assistant-step',
+  anchorSeq,
+  data: { turn, blocks: [{ kind: 'reasoning', text: 'plan' }, { kind: 'text', text }] },
+})
+const perTaskCall = (anchorSeq, turn, raw) => ({
+  kind: 'tool-call',
+  anchorSeq,
+  location: { kind: 'step', turn: { turn }, step: { step: 1 } },
+  data: { root: { kind: 'tool-result', name: 'team_task_update', call: { name: 'team_task_update', argsRaw: raw } } },
+})
+// A completion whose result has not landed yet: the running call keeps its
+// own Turn and arguments, so it resolves without the Location fallback.
+const perTaskRunningCall = (anchorSeq, turn, raw) => ({
+  kind: 'tool-call',
+  anchorSeq,
+  data: { root: { phase: 'start', name: 'team_task_update', turn, argsRaw: raw } },
+})
+const completionArgs = (taskId, action = 'complete') => JSON.stringify({
+  task_id: taskId,
+  expected_revision: 1,
+  action,
+})
+const perTaskRows = [
+  perTaskAnswer(10, 1, 'Working on one.'),
+  perTaskCall(20, 1, completionArgs('task-1')),
+  perTaskAnswer(30, 1, 'Report for task one.'),
+  perTaskAnswer(40, 2, 'Working on two and three.'),
+  perTaskCall(50, 2, completionArgs('task-2')),
+  perTaskCall(55, 2, completionArgs('task-3')),
+  perTaskAnswer(60, 2, 'Report for tasks two and three.'),
+  perTaskCall(70, 3, completionArgs('task-4')),
+  perTaskCall(80, 4, completionArgs('task-5', 'edit')),
+  perTaskCall(85, 4, '{not valid json'),
+  perTaskAnswer(90, 4, 'Latest unrelated answer.'),
+  perTaskRunningCall(100, 5, completionArgs('task-6')),
+  perTaskAnswer(110, 5, 'Report for task six.'),
+  perTaskAnswer(120, 6, 'Newest message after six.'),
+]
+const perTaskChat = { getSnapshot: () => ({ nodes: { values: () => perTaskRows } }) }
+ctx.get = name => {
+  if (name === 'sessions') {
+    return {
+      retain: () => ({
+        binding: { sessionId: 'session-a' },
+        ready: Promise.resolve(),
+        release: () => { perTaskState.releaseCount += 1 },
+      }),
+      subagentAddress: () => ({ childSessionId: 'session-a', parentSessionId: 'root', mode: 'continuable' }),
+    }
+  }
+  if (name === 'uiConversation') return { binding: () => ({ target: () => perTaskChat }) }
+  return undefined
+}
+check(await boardServices.loadAgentReport('session-a', 'task-1') === 'Report for task one.',
+  'task-1 did not report the closing answer of the Turn that completed it')
+check(await boardServices.loadAgentReport('session-a', 'task-2') === 'Report for tasks two and three.',
+  'task-2 did not report its own Turn answer')
+check(await boardServices.loadAgentReport('session-a', 'task-3') === 'Report for tasks two and three.',
+  'two tasks completed in one Turn must share that Turn answer')
+check(await boardServices.loadAgentReport('session-a', 'task-4') === undefined,
+  'a completed task whose Turn wrote nothing fell back to another task answer')
+check(await boardServices.loadAgentReport('session-a', 'task-5') === 'Newest message after six.',
+  'an edit call was mistaken for a completion')
+check(await boardServices.loadAgentReport('session-a', 'task-missing') === 'Newest message after six.',
+  'a task whose completion left the window lost the latest-answer fallback')
+check(await boardServices.loadAgentReport('session-a', 'task-6') === 'Report for task six.',
+  'a completion whose tool result has not landed did not resolve its Turn')
+check(await boardServices.loadAgentReport('session-a') === 'Newest message after six.',
+  'a reader asked without a task id must keep returning the latest answer')
+check(perTaskState.releaseCount === 8,
+  'the per-task report reads leaked retained references: ' + perTaskState.releaseCount)
 
 /* --- Write scopes: real file addresses and the folder heuristic -------- */
 

@@ -4,6 +4,16 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The task dialog's **Report** tab shows the message the owning agent wrote for that task. An agent
+  holding several tasks no longer shows its newest chat message on every one of them: the completion
+  call names the task and belongs to one Turn, so that Turn's closing answer is the report. Two tasks
+  completed in one Turn share that answer, and a completion with no written message reports empty
+  instead of another task's answer.
+
 ## [0.2.0] - 2026-11-21
 
 ### Added

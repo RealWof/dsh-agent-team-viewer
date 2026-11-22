@@ -64,6 +64,15 @@
      * the dialog.
      */
     const REPORT_WAIT_MS = 2000
+    /** Chat row kind carrying one Assistant step; its text blocks are the report. */
+    const CHAT_ASSISTANT_KIND = 'assistant-step'
+    /** Chat row kind carrying one Tool call lifecycle; completion calls live here. */
+    const CHAT_TOOL_KIND = 'tool-call'
+    /**
+     * The Team task action whose call closes a task. The Turn that call belongs
+     * to is the Turn whose closing answer is that task's report.
+     */
+    const TASK_COMPLETE_ACTION = 'complete'
     /**
      * How many settled agents one board mount may check for a failed last turn.
      * Each check opens the session's durable event window cheaply, but a huge
