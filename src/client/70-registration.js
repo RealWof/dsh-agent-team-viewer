@@ -693,8 +693,14 @@
               ? sessions.subagentAddress(agentId)
               : undefined
             // A Lead owner has no subagent address, but its identity is a
-            // valid retain target too.
-            reference = sessions.retain(address ?? agentId, { source: 'agent-team-viewer' })
+            // valid retain target too. The Conversation binding folds the
+            // event window only while some reference retains its
+            // `conversation` facet; without it the Chat target stays empty
+            // even after the history has fully opened.
+            reference = sessions.retain(address ?? agentId, {
+              source: 'agent-team-viewer',
+              facets: { conversation: true },
+            })
             const binding = reference?.binding
             if (binding === null || binding === undefined) return undefined
             const conversation = ctx.get('uiConversation')

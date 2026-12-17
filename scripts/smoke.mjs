@@ -3306,7 +3306,7 @@ check(emptyScopesParts.kids.every(child => child?.props?.className !== 'tk-list'
 
 /* --- loadAgentReport waits for the chat snapshot ----------------------- */
 
-const heldState = { releaseCount: 0, chatClosed: 0 }
+const heldState = { releaseCount: 0, chatClosed: 0, retains: [] }
 let chatRows = []
 let publishChat
 const heldChat = {
@@ -3317,11 +3317,14 @@ const heldChat = {
   },
 }
 const heldSessions = {
-  retain: () => ({
-    binding: { sessionId: 'session-a' },
-    ready: Promise.resolve(),
-    release: () => { heldState.releaseCount += 1 },
-  }),
+  retain: (target, options) => {
+    heldState.retains.push({ target, options })
+    return {
+      binding: { sessionId: 'session-a' },
+      ready: Promise.resolve(),
+      release: () => { heldState.releaseCount += 1 },
+    }
+  },
   subagentAddress: () => ({ childSessionId: 'session-a', parentSessionId: 'root', mode: 'continuable' }),
 }
 const previousGet = ctx.get
@@ -3344,6 +3347,8 @@ publishChat()
 const heldAnswer = await heldReport
 check(heldAnswer === 'Held final answer.',
   'the report reader did not return the answer that filled the snapshot: ' + String(heldAnswer))
+check(heldState.retains[0]?.options?.facets?.conversation === true,
+  'the report reader did not retain the conversation facet, so its Chat target cannot assemble')
 check(heldState.releaseCount === 1, 'the report reader did not release its retained reference')
 check(heldState.chatClosed === 1, 'the report reader did not unsubscribe from the chat target')
 

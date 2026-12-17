@@ -25,6 +25,9 @@ All notable changes to this plugin are documented here. The format follows
   call names the task and belongs to one Turn, so that Turn's closing answer is the report. Two tasks
   completed in one Turn share that answer, and a completion with no written message reports empty
   instead of another task's answer.
+- The task dialog's **Report** tab reads the owning agent's chat again: its temporary session reference
+  now retains the `conversation` facet, so the chat history is assembled instead of every task
+  reporting that no answer exists.
 
 ## [0.2.0] - 2026-11-21
 
