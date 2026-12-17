@@ -306,7 +306,6 @@ check(titleSeat?.key === 'dsh-agent-team-viewer', 'the live tab-title seat was n
 check(actionRegistration !== undefined, 'the header action was not registered')
 check(actionRegistration?.order === 8, 'the header action must sit left of Subagents (order 10)')
 check(injected.includes('sidebarRight,sidebarRightTabs'), 'the sidebar services were not injected')
-check(injected.includes('sessions'), 'the sessions service was not injected')
 check(settingsRegistration !== undefined, 'the Settings section was not registered')
 check(settingsRegistration?.id === 'agent-team-viewer', 'the Settings section id is wrong')
 check(settingsRegistration?.order === 80, 'the Settings section is not in the expected order')
@@ -3658,9 +3657,7 @@ resetSlots()
   })
   gatePlugin.apply(ctx)
   const gateTabBody = tabBody
-  // The plugin-level observation watcher starts its own interval on apply;
-  // the board's counters start empty from here.
-  calls.intervals = 0
+  check(calls.intervals === 0, 'plugin apply started an interval before any board was visible')
 
   const gateServices = {
     ...props.services,

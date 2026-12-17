@@ -1007,46 +1007,9 @@
         }, KanbanArtwork))
 
         // The task record keeps no timestamps, so the elapsed labels come from
-        // watching the board. This watcher runs for as long as the page does,
-        // which is what lets a task that started before the panel was opened
-        // still show a start time.
-        ctx.inject(['sessions'], (scope) => {
-          scope.effect(() => {
-            /** Last team value folded per session; an unchanged snapshot is skipped. */
-            const folded = new Map()
-            const collect = () => {
-              try {
-                const state = scope.sessions.list.getSnapshot()
-                const bundles = state?.projectionsBySession ?? {}
-                const seen = []
-                const present = new Set()
-                for (const id of Object.keys(bundles)) {
-                  const team = listProjection(state, id, TEAM_PROJECTION)
-                  if (!Array.isArray(team?.tasks)) continue
-                  present.add(id)
-                  // The sessions list republishes on every summary/status
-                  // change; its projection values stay reference-stable until
-                  // that projection actually moves, so skip unchanged teams.
-                  if (folded.get(id) === team) continue
-                  folded.set(id, team)
-                  for (const task of team.tasks) seen.push(task)
-                }
-                for (const id of [...folded.keys()]) {
-                  if (!present.has(id)) folded.delete(id)
-                }
-                if (seen.length > 0) noteObservations(seen)
-              } catch {
-                // A snapshot without the projection is the normal first state.
-              }
-            }
-            collect()
-            const off = typeof scope.sessions.list.subscribe === 'function' ? scope.sessions.list.subscribe(collect) : undefined
-            const timer = window.setInterval(collect, REFRESH_MS)
-            return () => {
-              if (typeof off === 'function') off()
-              window.clearInterval(timer)
-            }
-          }, 'agent-team-viewer: observation watcher')
-        })
+        // the visible board watching its own tasks (see useTeamModel). There is
+        // deliberately no page-wide watcher here: opening DSH must not scan the
+        // tasks of every Session, and a board in a Session the user has not
+        // selected must not do any work until that Session is shown.
       },
     }

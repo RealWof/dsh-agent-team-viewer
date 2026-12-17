@@ -15,6 +15,16 @@ All notable changes to this plugin are documented here. The format follows
   line) now also appear on the plugin's own page in **Plugins**, between its description and its
   rows, beside the existing **Agent Team Viewer** page in DSH Settings.
 
+### Changed
+
+- A board that is not on screen now pauses: switching to another Session, selecting another tab in
+  the right sidebar or collapsing the panel keeps the board's state and cached data without timers,
+  polling, job watchers, subscriptions or re-renders. Returning to the board resumes it immediately
+  and refreshes its live data; no state is reset.
+- Opening DSH no longer observes the tasks of every Session in the background. Only the board the
+  user is actually looking at does work, and a board in another Session starts when that Session is
+  selected with its board tab visible.
+
 ### Fixed
 
 - Token counts of agent rows, their dialogs and the tree total now include cached tokens (cache reads

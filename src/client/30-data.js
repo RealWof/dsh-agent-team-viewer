@@ -36,7 +36,7 @@
       }
     }
 
-    /** Module-wide ledger: the watcher folds into it, the board reads it. */
+    /** Module-wide ledger: each visible board folds into it and reads it. */
     const LEDGER = { value: readLedger(), listeners: new Set() }
 
     /** Tell every mounted surface that the ledger moved. */
@@ -52,7 +52,7 @@
 
     /**
      * Fold the given task views into the shared ledger, stamping first-seen
-     * transitions. Called by the always-on watcher and by the board.
+     * transitions. Called by each visible board for its own tasks.
      *
      * Every task gets `f`, the first moment the board ever saw it, so the
      * columns can be ordered by when the work appeared rather than by id. A
