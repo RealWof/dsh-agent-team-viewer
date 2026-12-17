@@ -730,6 +730,16 @@ const agentStats = within(rowOf('session-a'), node => node.props?.className === 
 check(agentStats.length >= 3, 'the agent metric line is nearly empty: ' + agentStats.length)
 check(strip.joined.includes('unitMin') || strip.joined.includes('unitSec'), 'the agent row shows no duration')
 check(strip.joined.includes('$1.23'), 'the agent row shows no API cost')
+const tokenStat = agentStats.find(node => typeof node.props?.title === 'string'
+  && node.props.title.startsWith('metricTokens'))
+check(tokenStat !== undefined, 'the agent row has no token figure')
+const tokenStatTitle = String(tokenStat?.props?.title ?? '')
+check(tokenStatTitle.includes('tokensIn') && tokenStatTitle.includes('41K')
+  && tokenStatTitle.includes('tokensOut') && tokenStatTitle.includes('9.5K')
+  && tokenStatTitle.includes('tokensCache') && tokenStatTitle.includes('124K'),
+'the agent token tooltip does not break down input, output and cache: ' + tokenStatTitle)
+check(surface(rowOf('session-a')).joined.includes('175K'),
+  'the agent token value does not include the cached tokens: ' + surface(rowOf('session-a')).joined)
 const costStat = within(rowOf('session-a'), node => typeof node.props?.title === 'string'
   && node.props.title.startsWith('metricCostApiSpend'))[0]
 check(costStat !== undefined, 'the agent cost figure has no API-spend tooltip')
@@ -807,7 +817,7 @@ const totalsNode = strip.nodes.find(node => node.props?.['data-agent-team-viewer
 check(totalsNode !== undefined, 'the agents section has no totals row')
 const totals = totalsNode === undefined ? { joined: '', texts: [] } : surface(totalsNode)
 check(totals.joined.includes('$1.23'), 'the totals row does not sum the agent cost')
-check(totals.joined.includes('51K'), 'the totals row does not sum the agent tokens, got: ' + totals.joined)
+check(totals.joined.includes('175K'), 'the totals row does not sum every agent token, got: ' + totals.joined)
 check(totals.joined.includes('unitHour'), 'the totals row does not sum the agent hours')
 check(totals.joined.includes('unitSec'), 'the totals row does not sum the run time')
 check(totals.joined.includes('agentsTotal'), 'the totals row has no label')
@@ -818,6 +828,13 @@ check(totalsChips[0]?.props?.title === 'metricDuration', 'the totals row does no
 check(totalsChips[1]?.props?.title === 'metricBackground', 'the totals row does not show the background time next to the run time')
 const totalsCostTitle = String(totalsChips[totalsChips.length - 1]?.props?.title)
 check(totalsCostTitle.startsWith('metricCostApiSpend'), 'the totals row does not end with the cost')
+const totalsTokenChip = totalsChips.find(chip => typeof chip.props?.title === 'string'
+  && chip.props.title.startsWith('metricTokens'))
+const totalsTokenTitle = String(totalsTokenChip?.props?.title ?? '')
+check(totalsTokenTitle.includes('tokensIn') && totalsTokenTitle.includes('41K')
+  && totalsTokenTitle.includes('tokensOut') && totalsTokenTitle.includes('9.5K')
+  && totalsTokenTitle.includes('tokensCache') && totalsTokenTitle.includes('124K'),
+'the totals token tooltip does not break down input, output and cache: ' + totalsTokenTitle)
 check(totalsCostTitle.includes('metricCostEquivalent') && totalsCostTitle.includes('$0')
   && totalsCostTitle.includes('$1.23') && totalsCostTitle.includes('costPlanNote'),
 'the totals cost tooltip does not carry both figures: ' + totalsCostTitle)
@@ -1265,6 +1282,15 @@ check(withAgent.texts.includes('agentTasksHeading'), 'the agent dialog has no ta
 check(withAgent.texts.includes('Wire the board'), 'the agent dialog does not list the task it owns')
 check(withAgent.nodes.some(node => node.props?.className === 'tk-metrics'), 'the agent dialog has no metric grid')
 check(withAgent.texts.includes('metricTokens') && withAgent.texts.includes('metricCostEquivalent'), 'the agent dialog lost its metrics')
+const dialogTokenMetric = withAgent.nodes.find(node => node.props?.className === 'tk-metric'
+  && typeof node.props?.title === 'string' && node.props.title.startsWith('metricTokens'))
+check(dialogTokenMetric !== undefined, 'the agent dialog token tile has no breakdown tooltip')
+const dialogTokenTitle = String(dialogTokenMetric?.props?.title ?? '')
+check(dialogTokenTitle.includes('tokensIn') && dialogTokenTitle.includes('tokensOut')
+  && dialogTokenTitle.includes('tokensCache') && dialogTokenTitle.includes('124K'),
+'the agent dialog token tooltip does not break down every part: ' + dialogTokenTitle)
+check(surface(dialogTokenMetric).joined.includes('175K'),
+  'the agent dialog token value does not include the cached tokens: ' + surface(dialogTokenMetric).joined)
 check(withAgent.joined.includes('metricCostApiSpend') && withAgent.joined.includes('$0')
   && withAgent.joined.includes('$1.23'),
 'the agent cost sub-line does not show both the real API spend and the equivalent')
@@ -2397,8 +2423,8 @@ const changedTokensState = JSON.parse(JSON.stringify(listState))
 changedTokensState.projectionsBySession['session-a'].values.tokenUsage.outputTokens = 7777
 resetSlots()
 const changedTokensBoard = surface(tabBody({ ...props, useSessions: selector => selector(changedTokensState) }))
-check(animatedKeys(animatedBoard).includes('51K'), 'the totals token value is not an animated metric')
-check(!animatedKeys(changedTokensBoard).includes('51K'),
+check(animatedKeys(animatedBoard).includes('175K'), 'the totals token value is not an animated metric')
+check(!animatedKeys(changedTokensBoard).includes('175K'),
   'the totals token value did not change with the session tokens')
 check(animatedKeys(changedTokensBoard).join('|') !== animatedKeys(animatedBoard).join('|'),
   'a changed metric value kept the old animation key')
@@ -2408,7 +2434,7 @@ resetSlots()
 const stillBoard = surface(tabBody(props))
 check(!stillBoard.nodes.some(node => node.props?.className === 'tk-text-anim'),
   'the change animation still runs after switching it off')
-check(stillBoard.joined.includes('51K'), 'the metric values disappeared with the animation off')
+check(stillBoard.joined.includes('175K'), 'the metric values disappeared with the animation off')
 const offSettings = surface(settingsSection({ t: key => key }))
 check(animatedSwitchOf(offSettings)?.props?.checked === false,
   'the change-animation switch does not reflect the stored preference')

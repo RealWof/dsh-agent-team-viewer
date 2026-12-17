@@ -37,8 +37,7 @@
           key: 'tokens',
           icon: 'hash',
           value: formatTokens(stats.tokens.total),
-          title: t('metricTokens') + ': ' + formatTokens(stats.tokens.input) + ' ' + t('tokensIn') + ', '
-            + formatTokens(stats.tokens.output) + ' ' + t('tokensOut'),
+          title: tokenBreakdown(stats.tokens, t),
         }))
       }
       if (stats.hours !== undefined) {
@@ -68,12 +67,13 @@
      */
     function AgentMetrics({ stats, agent, costState, t }) {
       const value = stats ?? {}
-      const tokens = value.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+      const tokens = value.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cache: 0, total: 0 }
+      const cache = tokens.cache ?? num(tokens.cacheRead) + num(tokens.cacheWrite)
       const money = moneyOf(value.cost)
       const running = agent?.running === true
       const tokenSub = value.hasTokens
         ? t('tokensIn') + ' ' + formatTokens(tokens.input) + ' · ' + t('tokensOut') + ' ' + formatTokens(tokens.output)
-          + ' · ' + t('tokensCache') + ' ' + formatTokens(tokens.cacheRead + tokens.cacheWrite)
+          + ' · ' + t('tokensCache') + ' ' + formatTokens(cache)
         : t('agentNoData')
       const durationSub = value.durationMs === undefined
         ? t('agentNoData')
@@ -107,7 +107,8 @@
         h(Metric, {
           icon: 'hash',
           label: t('metricTokens'),
-          value: value.hasTokens ? formatTokens(tokens.input + tokens.output) : '—',
+          title: value.hasTokens ? tokenBreakdown(tokens, t) : undefined,
+          value: value.hasTokens ? formatTokens(tokens.total) : '—',
           sub: tokenSub,
         }),
         h(Metric, {

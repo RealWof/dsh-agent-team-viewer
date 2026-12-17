@@ -8,6 +8,9 @@ All notable changes to this plugin are documented here. The format follows
 
 ### Fixed
 
+- Token counts of agent rows, their dialogs and the tree total now include cached tokens (cache reads
+  and writes), not only input and output. The hover tooltip breaks the displayed sum into input,
+  output and cache.
 - The task dialog's **Report** tab shows the message the owning agent wrote for that task. An agent
   holding several tasks no longer shows its newest chat message on every one of them: the completion
   call names the task and belongs to one Turn, so that Turn's closing answer is the report. Two tasks

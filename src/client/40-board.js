@@ -702,8 +702,8 @@
         }, h(AnimatedText, { text: formatSpan(totals.backgroundMs, t) })))
       }
       if (totals.tokens !== undefined) {
-        items.push(h(Chip, { key: 'tokens', icon: 'hash', title: t('metricTokens') },
-          h(AnimatedText, { text: formatTokens(totals.tokens) })))
+        items.push(h(Chip, { key: 'tokens', icon: 'hash', title: tokenBreakdown(totals.tokens, t) },
+          h(AnimatedText, { text: formatTokens(totals.tokens.total) })))
       }
       if (totals.hours !== undefined) {
         items.push(h(Chip, { key: 'hours', icon: 'gauge', title: t('metricAgentHours') },

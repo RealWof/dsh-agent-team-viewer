@@ -2449,8 +2449,8 @@ window.__ModuleLoader__.load({
     }
 
     /** One metric tile of the inspector. */
-    function Metric({ label, value, sub = undefined, icon = undefined }) {
-      return h('div', { className: 'tk-metric' },
+    function Metric({ label, value, sub = undefined, icon = undefined, title = undefined }) {
+      return h('div', { className: 'tk-metric', title },
         h('span', { className: 'tk-metric-label' }, icon === undefined ? null : h(Icon, { name: icon, size: 10 }), label),
         h('span', { className: 'tk-metric-value' }, h(AnimatedText, { text: value })),
         sub === undefined || sub === null ? null : h('span', { className: 'tk-metric-sub' }, sub))
@@ -3068,6 +3068,21 @@ window.__ModuleLoader__.load({
       if (count < 1e6) return (count / 1e3).toFixed(count < 1e4 ? 1 : 0) + 'K'
       if (count < 1e9) return (count / 1e6).toFixed(count < 1e7 ? 1 : 0) + 'M'
       return (count / 1e9).toFixed(1) + 'B'
+    }
+
+    /**
+     * The hover text of a token figure: the input, output and combined cached
+     * counters behind the total the value shows.
+     * @param tokens - normalized counters with `input`, `output` and either
+     *   `cache` or the read/write pair.
+     * @param t - translate function.
+     * @returns the tooltip string.
+     */
+    function tokenBreakdown(tokens, t) {
+      const cache = tokens?.cache ?? (num(tokens?.cacheRead) + num(tokens?.cacheWrite))
+      return t('metricTokens') + ': ' + formatTokens(tokens?.input) + ' ' + t('tokensIn') + ', '
+        + formatTokens(tokens?.output) + ' ' + t('tokensOut') + ', '
+        + formatTokens(cache) + ' ' + t('tokensCache')
     }
 
     /**
@@ -3888,16 +3903,25 @@ window.__ModuleLoader__.load({
 
     /**
      * Sum a token-usage projection into the counters the board shows.
+     * Input, output and the cached read/write tokens are disjoint counters, so
+     * the total is their sum; `cache` is the combined cached count the board
+     * displays as the third part.
      * @param usage - the tokenUsage projection value.
      * @returns normalized counters; zeros when the projection is missing.
      */
     function tokensOf(usage) {
+      const input = num(usage?.uncachedInputTokens)
+      const output = num(usage?.outputTokens)
+      const cacheRead = num(usage?.cacheReadTokens)
+      const cacheWrite = num(usage?.cacheWriteTokens)
+      const cache = cacheRead + cacheWrite
       return {
-        input: num(usage?.uncachedInputTokens),
-        output: num(usage?.outputTokens),
-        cacheRead: num(usage?.cacheReadTokens),
-        cacheWrite: num(usage?.cacheWriteTokens),
-        total: num(usage?.uncachedInputTokens) + num(usage?.outputTokens),
+        input,
+        output,
+        cacheRead,
+        cacheWrite,
+        cache,
+        total: input + output + cache,
       }
     }
 
@@ -4875,7 +4899,7 @@ window.__ModuleLoader__.load({
         let durationKnown = false
         let backgroundMs
         let backgroundKnown = false
-        let tokens = 0
+        let tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cache: 0, total: 0 }
         let tokensKnown = false
         let hours = 0
         let hoursKnown = false
@@ -4892,7 +4916,14 @@ window.__ModuleLoader__.load({
           }
           if (stats.hasTokens) {
             tokensKnown = true
-            tokens += stats.tokens.total
+            tokens = {
+              input: tokens.input + stats.tokens.input,
+              output: tokens.output + stats.tokens.output,
+              cacheRead: tokens.cacheRead + stats.tokens.cacheRead,
+              cacheWrite: tokens.cacheWrite + stats.tokens.cacheWrite,
+              cache: tokens.cache + stats.tokens.cache,
+              total: tokens.total + stats.tokens.total,
+            }
           }
           if (stats.hours !== undefined) {
             hoursKnown = true
@@ -5726,8 +5757,8 @@ window.__ModuleLoader__.load({
         }, h(AnimatedText, { text: formatSpan(totals.backgroundMs, t) })))
       }
       if (totals.tokens !== undefined) {
-        items.push(h(Chip, { key: 'tokens', icon: 'hash', title: t('metricTokens') },
-          h(AnimatedText, { text: formatTokens(totals.tokens) })))
+        items.push(h(Chip, { key: 'tokens', icon: 'hash', title: tokenBreakdown(totals.tokens, t) },
+          h(AnimatedText, { text: formatTokens(totals.tokens.total) })))
       }
       if (totals.hours !== undefined) {
         items.push(h(Chip, { key: 'hours', icon: 'gauge', title: t('metricAgentHours') },
@@ -6786,8 +6817,7 @@ window.__ModuleLoader__.load({
           key: 'tokens',
           icon: 'hash',
           value: formatTokens(stats.tokens.total),
-          title: t('metricTokens') + ': ' + formatTokens(stats.tokens.input) + ' ' + t('tokensIn') + ', '
-            + formatTokens(stats.tokens.output) + ' ' + t('tokensOut'),
+          title: tokenBreakdown(stats.tokens, t),
         }))
       }
       if (stats.hours !== undefined) {
@@ -6817,12 +6847,13 @@ window.__ModuleLoader__.load({
      */
     function AgentMetrics({ stats, agent, costState, t }) {
       const value = stats ?? {}
-      const tokens = value.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+      const tokens = value.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cache: 0, total: 0 }
+      const cache = tokens.cache ?? num(tokens.cacheRead) + num(tokens.cacheWrite)
       const money = moneyOf(value.cost)
       const running = agent?.running === true
       const tokenSub = value.hasTokens
         ? t('tokensIn') + ' ' + formatTokens(tokens.input) + ' · ' + t('tokensOut') + ' ' + formatTokens(tokens.output)
-          + ' · ' + t('tokensCache') + ' ' + formatTokens(tokens.cacheRead + tokens.cacheWrite)
+          + ' · ' + t('tokensCache') + ' ' + formatTokens(cache)
         : t('agentNoData')
       const durationSub = value.durationMs === undefined
         ? t('agentNoData')
@@ -6856,7 +6887,8 @@ window.__ModuleLoader__.load({
         h(Metric, {
           icon: 'hash',
           label: t('metricTokens'),
-          value: value.hasTokens ? formatTokens(tokens.input + tokens.output) : '—',
+          title: value.hasTokens ? tokenBreakdown(tokens, t) : undefined,
+          value: value.hasTokens ? formatTokens(tokens.total) : '—',
           sub: tokenSub,
         }),
         h(Metric, {

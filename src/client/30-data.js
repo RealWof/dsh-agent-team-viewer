@@ -759,16 +759,25 @@
 
     /**
      * Sum a token-usage projection into the counters the board shows.
+     * Input, output and the cached read/write tokens are disjoint counters, so
+     * the total is their sum; `cache` is the combined cached count the board
+     * displays as the third part.
      * @param usage - the tokenUsage projection value.
      * @returns normalized counters; zeros when the projection is missing.
      */
     function tokensOf(usage) {
+      const input = num(usage?.uncachedInputTokens)
+      const output = num(usage?.outputTokens)
+      const cacheRead = num(usage?.cacheReadTokens)
+      const cacheWrite = num(usage?.cacheWriteTokens)
+      const cache = cacheRead + cacheWrite
       return {
-        input: num(usage?.uncachedInputTokens),
-        output: num(usage?.outputTokens),
-        cacheRead: num(usage?.cacheReadTokens),
-        cacheWrite: num(usage?.cacheWriteTokens),
-        total: num(usage?.uncachedInputTokens) + num(usage?.outputTokens),
+        input,
+        output,
+        cacheRead,
+        cacheWrite,
+        cache,
+        total: input + output + cache,
       }
     }
 
@@ -1746,7 +1755,7 @@
         let durationKnown = false
         let backgroundMs
         let backgroundKnown = false
-        let tokens = 0
+        let tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cache: 0, total: 0 }
         let tokensKnown = false
         let hours = 0
         let hoursKnown = false
@@ -1763,7 +1772,14 @@
           }
           if (stats.hasTokens) {
             tokensKnown = true
-            tokens += stats.tokens.total
+            tokens = {
+              input: tokens.input + stats.tokens.input,
+              output: tokens.output + stats.tokens.output,
+              cacheRead: tokens.cacheRead + stats.tokens.cacheRead,
+              cacheWrite: tokens.cacheWrite + stats.tokens.cacheWrite,
+              cache: tokens.cache + stats.tokens.cache,
+              total: tokens.total + stats.tokens.total,
+            }
           }
           if (stats.hours !== undefined) {
             hoursKnown = true
