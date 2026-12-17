@@ -3636,6 +3636,91 @@ persistRefs = false
 deferCleanups = false
 resetSlots()
 
+/* --- Background boards pause while hidden and resume on return -------- */
+
+{
+  const calls = {
+    intervals: 0, costs: 0, refreshes: 0, watches: 0, jobSubs: 0, errorLoads: 0, errorSubs: 0,
+  }
+  // A fresh bundle copy owns the window it was loaded with, so give it a spy
+  // for the two interval functions instead of patching the shared stub.
+  let gateCaptured
+  const gateWindow = {
+    ...globalThis.window,
+    __ModuleLoader__: { load: definition => { gateCaptured = definition } },
+    setInterval: () => { calls.intervals += 1; return calls.intervals },
+    clearInterval: () => {},
+  }
+  new Function('window', artifact)(gateWindow)
+  const gatePlugin = gateCaptured.factory((name) => {
+    if (name === 'react') return React
+    throw new Error('unexpected require: ' + name)
+  })
+  gatePlugin.apply(ctx)
+  const gateTabBody = tabBody
+  // The plugin-level observation watcher starts its own interval on apply;
+  // the board's counters start empty from here.
+  calls.intervals = 0
+
+  const gateServices = {
+    ...props.services,
+    refreshProjections: () => { calls.refreshes += 1 },
+    loadCosts: async () => {
+      calls.costs += 1
+      return { 'session-a': { equivalentUsd: 1, realUsd: 0, found: true } }
+    },
+    watchJobs: () => { calls.watches += 1; return () => {} },
+    subscribeJobs: () => { calls.jobSubs += 1; return () => {} },
+    loadSessionError: async () => { calls.errorLoads += 1; return undefined },
+    subscribeSessionErrors: () => { calls.errorSubs += 1; return () => {} },
+  }
+  const statusMap = new Map([
+    ['root', { running: true }],
+    ['session-a', { running: true }],
+    ['session-b', { running: false }],
+  ])
+  let visible = false
+  const gateProps = () => ({
+    t: key => key,
+    sessionId: 'session-a',
+    useTabInfo: () => ({ tab: { visible } }),
+    useProjection: () => undefined,
+    useSessions: selector => selector(listState),
+    useSessionStatus: selector => selector(statusMap),
+    services: gateServices,
+  })
+
+  resetSlots()
+  resetHooks()
+  deferCleanups = true
+  surface(gateTabBody(gateProps()))
+  for (let flush = 0; flush < 4; flush += 1) await new Promise(resolve => setTimeout(resolve, 0))
+  check(calls.intervals === 0, 'a hidden board started timers: ' + calls.intervals)
+  check(calls.costs === 0, 'a hidden board polled the cost remote')
+  check(calls.refreshes === 0, 'a hidden board refreshed projections')
+  check(calls.watches === 0, 'a hidden board opened job roster watchers')
+  check(calls.jobSubs === 0, 'a hidden board subscribed to the jobs snapshot')
+  check(calls.errorLoads === 0, 'a hidden board backfilled session errors')
+  check(calls.errorSubs === 1, 'a hidden board must keep its one passive error-push listener')
+
+  visible = true
+  resetHooks()
+  const resumed = surface(gateTabBody(gateProps()))
+  for (let flush = 0; flush < 6; flush += 1) await new Promise(resolve => setTimeout(resolve, 0))
+  check(resumed.texts.some(text => text === 'Wire the board'),
+    'a resumed board did not draw its tasks from the live snapshot')
+  check(calls.intervals === 2, 'a resumed board did not start its tick and refresh timers: ' + calls.intervals)
+  check(calls.costs === 1, 'a resumed board did not read costs exactly once: ' + calls.costs)
+  check(calls.refreshes > 0, 'a resumed board did not refresh its projections')
+  check(calls.watches === 3, 'a resumed board did not watch its three agent rosters: ' + calls.watches)
+  check(calls.jobSubs === 1, 'a resumed board did not subscribe to the jobs snapshot')
+  check(calls.errorLoads > 0, 'a resumed board did not backfill its settled agent errors')
+
+  flushCleanups()
+  deferCleanups = false
+  resetSlots()
+}
+
 /* --- Report ----------------------------------------------------------- */
 
 if (failures.length > 0) {

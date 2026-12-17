@@ -184,11 +184,22 @@
 
     /**
      * The view settings and a writer, as a hook.
+     *
+     * A hidden board pauses its subscription to the browser-local store: an
+     * edit made on the settings page must not re-render every background
+     * board. Returning to the board re-reads the live value, so a changed
+     * preference still lands on the first render after the return.
+     * @param active - whether the calling board is on screen; defaults to true
+     *   so settings pages and older hosts keep the always-live subscription.
      * @returns `[settings, update]`, where `update(patch)` writes one change.
      */
-    function useViewSettings() {
+    function useViewSettings(active = true) {
       const [settings, setSettings] = useState(() => VIEW_SETTINGS.value)
-      useEffect(() => subscribeViewSettings(() => { setSettings(VIEW_SETTINGS.value) }), [])
+      useEffect(() => {
+        if (active !== true) return undefined
+        setSettings(VIEW_SETTINGS.value)
+        return subscribeViewSettings(() => { setSettings(VIEW_SETTINGS.value) })
+      }, [active])
       const update = useCallback(patch => { writeViewSettings(patch) }, [])
       return [settings, update]
     }

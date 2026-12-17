@@ -906,10 +906,17 @@
     function BoardTab(props) {
       const { t } = props
       const services = props.services ?? NO_SERVICES
+      // The tab hook answers whether this board is actually on screen: a
+      // background Session, a sibling tab selected in the same pane and a
+      // collapsed column all report `visible: false`. An older host without
+      // the hook keeps the board live, exactly as before.
+      const useTabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo : null
+      const tabInfo = useTabInfo === null ? undefined : useTabInfo()
+      const visible = tabInfo?.tab?.visible !== false
       // Panel scale is a view preference; the panel root below is the only
       // element it touches — the header action and the dialogs are elsewhere.
-      const [settings, updateSettings] = useViewSettings()
-      const model = useTeamModel(props, services)
+      const [settings, updateSettings] = useViewSettings(visible)
+      const model = useTeamModel(props, services, visible)
       const [selected, setSelected] = useState(null)
       const [inspectedAgent, setInspectedAgent] = useState(null)
       // Reports are read from the owning agent's chat, one per task, not from
@@ -929,6 +936,7 @@
       const flipRects = useRef(new Map())
 
       useEffect(() => {
+        if (!visible) return undefined
         const node = rootRef.current
         if (node === null || typeof window.ResizeObserver !== 'function') return undefined
         const observer = new window.ResizeObserver(entries => {
@@ -937,7 +945,7 @@
         })
         observer.observe(node)
         return () => { observer.disconnect() }
-      }, [])
+      }, [visible])
 
       // FLIP: a card that moved to another column or group glides from where
       // it was to where it is. A card that only shifted because a sibling
@@ -946,6 +954,7 @@
       // no state. It no-ops when the harness has no real DOM, when the setting
       // is off or when the reader asked for reduced motion.
       useEffect(() => {
+        if (!visible) return
         const root = rootRef.current
         if (root === null || typeof root.querySelectorAll !== 'function') return
         if (typeof document === 'undefined' || typeof Element === 'undefined') return
@@ -1035,8 +1044,9 @@
       // itself the first time it is seen that big. The headers already render
       // folded because the resolver reads the count, so nothing jumps here.
       useEffect(() => {
+        if (!visible) return
         noteAutoCollapse(model.rootId, groupCounts)
-      }, [groupCounts, model.rootId])
+      }, [visible, groupCounts, model.rootId])
 
       /** Re-render after a fold change; nothing here touches the board data. */
       const refreshView = useCallback(() => {
@@ -1268,6 +1278,14 @@
             onClose: () => { setInspectedAgent(null) },
           }))
     }
+
+    /**
+     * The registered board body. Memoising it keeps a parent layout render
+     * (dragging the panel width, for example) from redrawing a board whose
+     * props did not move; every store subscription inside the board still
+     * schedules its own update, so live data and visibility are unaffected.
+     */
+    const BoardTabView = typeof React.memo === 'function' ? React.memo(BoardTab) : BoardTab
 
     /**
      * How many visible tasks the ledger has a start or finish stamp for.
