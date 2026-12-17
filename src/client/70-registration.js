@@ -979,6 +979,17 @@
           inject: () => ({}),
         }, SettingsSection))
 
+        // The same view settings page on the plugin's own page in Plugins.
+        // The plug-in manager renders `plugins.bundle.config` between the
+        // bundle's description and its rows, keyed by the package name; the
+        // page supplies the `view` prop, which the settings page does not need.
+        ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+          name: 'plugins.bundle.config',
+          key: PACKAGE_NAME,
+          locale: NS,
+          inject: () => ({}),
+        }, SettingsSection))
+
         // The Settings navigation row carries the same mark as the board tab
         // instead of the settings shell's generic gear; the shared id pairs
         // this icon with the section above.

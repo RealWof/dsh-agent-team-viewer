@@ -6,6 +6,12 @@ All notable changes to this plugin are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The **Agent Team Viewer** view settings (grouping, sorting, motion, zoom and the agent model
+  line) now also appear on the plugin's own page in **Plugins**, between its description and its
+  rows, beside the existing **Agent Team Viewer** page in DSH Settings.
+
 ### Fixed
 
 - Token counts of agent rows, their dialogs and the tree total now include cached tokens (cache reads

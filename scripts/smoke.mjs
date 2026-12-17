@@ -148,6 +148,8 @@ let actionRegistration
 let titleSeat
 let settingsSection
 let settingsRegistration
+let bundleConfigSection
+let bundleConfigRegistration
 let settingsIcon
 let settingsIconRegistration
 let reg
@@ -234,6 +236,10 @@ const ctx = {
         settingsSection = component
         settingsRegistration = options
       }
+      if (options.name === 'plugins.bundle.config') {
+        bundleConfigSection = component
+        bundleConfigRegistration = options
+      }
       if (options.name === 'settings.section.icon') {
         settingsIcon = component
         settingsIconRegistration = options
@@ -310,6 +316,13 @@ check(settingsRegistration?.label?.() === 'Agent Team Viewer',
 check(settingsRegistration?.label?.('ru') === 'Agent Team Viewer',
   'the Settings nav item follows the language instead of the literal plugin name')
 check(settingsRegistration?.locale === 'agent-team-viewer', 'the Settings section lost its locale namespace')
+check(bundleConfigRegistration !== undefined, 'the plugin page config was not registered')
+check(bundleConfigRegistration?.key === 'dsh-agent-team-viewer',
+  'the plugin page config is not keyed by the bundle package name')
+check(bundleConfigRegistration?.locale === 'agent-team-viewer',
+  'the plugin page config lost its locale namespace')
+check(bundleConfigSection === settingsSection,
+  'the plugin page does not reuse the same view settings page')
 check(settingsIconRegistration?.name === 'settings.section.icon', 'the Settings nav icon was not registered')
 check(settingsIconRegistration?.id === settingsRegistration?.id,
   'the Settings nav icon id does not match the section id')
@@ -2336,6 +2349,16 @@ check(scaleRanges.some(node => node.props?.['aria-label'] === 'setScale'),
   'the Settings page lost the panel scale slider')
 check(scaleRanges.some(node => node.props?.['aria-label'] === 'setDialogScale'),
   'the Settings page has no dialog scale slider')
+
+// The plugin's own page in Plugins renders the same page through its bundle
+// config slot, with the `view` prop the plug-in manager supplies.
+resetSlots()
+const bundleConfigView = surface(bundleConfigSection({ t: key => key, view: 'page' }))
+check(bundleConfigView.nodes.some(node => node.props?.className === 'tk-set'
+  && node.props?.['data-view-settings'] === 'true'),
+'the plugin page config is not the view settings page')
+check(bundleConfigView.nodes.filter(node => node.props?.className === 'tk-set-row').length === 13,
+  'the plugin page config lost the view settings rows')
 
 // The Settings nav row draws the board's own kanban mark, at the size the
 // settings shell passes into the icon slot.

@@ -10,6 +10,11 @@
 
     /** Client locale namespace holding every visible string. */
     const NS = 'agent-team-viewer'
+    /**
+     * The bundle's package name: the key of its `plugins.bundle.config` slot,
+     * where the plug-in manager renders this plugin's settings on its page.
+     */
+    const PACKAGE_NAME = 'dsh-agent-team-viewer'
     /** Tab-type identity: the tab-type registration id and the body slot key. */
     const TAB_ID = 'dsh-agent-team-viewer'
     /** Page kind the header button opens. A page kind carries no resource patterns. */

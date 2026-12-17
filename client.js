@@ -21,6 +21,11 @@ window.__ModuleLoader__.load({
 
     /** Client locale namespace holding every visible string. */
     const NS = 'agent-team-viewer'
+    /**
+     * The bundle's package name: the key of its `plugins.bundle.config` slot,
+     * where the plug-in manager renders this plugin's settings on its page.
+     */
+    const PACKAGE_NAME = 'dsh-agent-team-viewer'
     /** Tab-type identity: the tab-type registration id and the body slot key. */
     const TAB_ID = 'dsh-agent-team-viewer'
     /** Page kind the header button opens. A page kind carries no resource patterns. */
@@ -8086,6 +8091,17 @@ window.__ModuleLoader__.load({
           id: 'agent-team-viewer',
           order: 80,
           label: () => 'Agent Team Viewer',
+          locale: NS,
+          inject: () => ({}),
+        }, SettingsSection))
+
+        // The same view settings page on the plugin's own page in Plugins.
+        // The plug-in manager renders `plugins.bundle.config` between the
+        // bundle's description and its rows, keyed by the package name; the
+        // page supplies the `view` prop, which the settings page does not need.
+        ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+          name: 'plugins.bundle.config',
+          key: PACKAGE_NAME,
           locale: NS,
           inject: () => ({}),
         }, SettingsSection))
