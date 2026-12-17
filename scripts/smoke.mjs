@@ -893,6 +893,9 @@ check(artifact.includes('var(--dsw-elevation-prominent'), 'the dialog does not u
 /* The agents are broken down by status, like the task columns. */
 const groups = strip.nodes.filter(node => node.props?.['data-agent-column'] !== undefined)
 check(groups.length === 3, 'expected three agent status groups, got ' + groups.length)
+check(groups.map(node => node.props['data-agent-column']).join(',') === 'idle,active,done',
+  'the default agent column order is not idle, active, done: '
+    + groups.map(node => node.props['data-agent-column']).join(','))
 const groupOf = key => groups.find(node => node.props['data-agent-column'] === key)
 const rowsIn = key => (groupOf(key) === undefined
   ? -1
@@ -1864,6 +1867,31 @@ const boardFromFreshBundle = (state = listState, sessionId = props.sessionId) =>
   return surface(tabBody({ ...props, sessionId, useSessions: selector => selector(state) }))
 }
 
+/* --- Agent status order: idle leads by default, the setting restores --- */
+
+const agentColumnOrder = rendered => rendered.nodes
+  .filter(node => node.props?.['data-agent-column'] !== undefined)
+  .map(node => node.props['data-agent-column']).join(',')
+const orderSettingsBefore = storage.get(SETTINGS_STORAGE_KEY)
+storage.delete(SETTINGS_STORAGE_KEY)
+const defaultOrderBoard = boardFromFreshBundle()
+check(agentColumnOrder(defaultOrderBoard) === 'idle,active,done',
+  'the default agent column order is not idle, active, done: ' + agentColumnOrder(defaultOrderBoard))
+resetSlots()
+const orderSettings = surface(settingsSection({ t: key => key }))
+const idleFirstSwitch = orderSettings.nodes.find(node => node.props?.type === 'checkbox'
+  && node.props?.['aria-label'] === 'setIdleAgentsFirst')
+check(idleFirstSwitch?.props?.checked === true, 'the idle-first switch does not default to on')
+check(orderSettings.texts.includes('setIdleAgentsFirstHint'), 'the idle-first switch has no hint')
+idleFirstSwitch?.props?.onChange?.({ target: { checked: false } })
+check(JSON.parse(storage.get(SETTINGS_STORAGE_KEY)).idleAgentsFirst === false,
+  'the idle-first switch did not persist')
+const legacyOrderBoard = boardFromFreshBundle()
+check(agentColumnOrder(legacyOrderBoard) === 'active,done,idle',
+  'turning off idle-first did not restore the previous agent column order: ' + agentColumnOrder(legacyOrderBoard))
+if (orderSettingsBefore === undefined) storage.delete(SETTINGS_STORAGE_KEY)
+else storage.set(SETTINGS_STORAGE_KEY, orderSettingsBefore)
+
 /* --- The fold state is scoped to one board ----------------------------- */
 
 const twoRootsState = (() => {
@@ -2357,7 +2385,7 @@ const bundleConfigView = surface(bundleConfigSection({ t: key => key, view: 'pag
 check(bundleConfigView.nodes.some(node => node.props?.className === 'tk-set'
   && node.props?.['data-view-settings'] === 'true'),
 'the plugin page config is not the view settings page')
-check(bundleConfigView.nodes.filter(node => node.props?.className === 'tk-set-row').length === 13,
+check(bundleConfigView.nodes.filter(node => node.props?.className === 'tk-set-row').length === 14,
   'the plugin page config lost the view settings rows')
 
 // The Settings nav row draws the board's own kanban mark, at the size the
@@ -2371,7 +2399,7 @@ check(settingsGlyph.nodes.some(node => node.props?.d === 'M8 7v9'),
 /* The page is a calm row list: muted group headings, one row per preference
    with its control at the right, and no boxed inspector cards. */
 const settingsRows = settingsView.nodes.filter(node => node.props?.className === 'tk-set-row')
-check(settingsRows.length === 13, 'the Settings page is not a row list, got ' + settingsRows.length + ' rows')
+check(settingsRows.length === 14, 'the Settings page is not a row list, got ' + settingsRows.length + ' rows')
 const settingsRowTitles = settingsRows.map(node => {
   const copy = within(node, child => child.props?.className === 'tk-set-copy')[0]
   return within(copy, child => child.props?.className === 'tk-set-title')[0]?.props?.children
@@ -2380,7 +2408,8 @@ check(settingsRowTitles.includes('setAutoRoleGroups') && settingsRowTitles.inclu
   && settingsRowTitles.includes('setTaskCustomGroups') && settingsRowTitles.includes('setSorting')
   && settingsRowTitles.includes('setAnimateCards') && settingsRowTitles.includes('setAnimationDuration')
   && settingsRowTitles.includes('setAnimateText')
-  && settingsRowTitles.includes('setScale') && settingsRowTitles.includes('setShowAgentModel')
+  && settingsRowTitles.includes('setScale') && settingsRowTitles.includes('setIdleAgentsFirst')
+  && settingsRowTitles.includes('setShowAgentModel')
   && settingsRowTitles.includes('setShowModelName') && settingsRowTitles.includes('setShowModelEffort'),
 'the settings rows lost a title: ' + settingsRowTitles.join(', '))
 check(settingsRows.every(node => within(node, child => child.props?.className === 'tk-set-control').length === 1),
@@ -2405,8 +2434,8 @@ for (const [head, label] of [[agentGroupHead, 'agent'], [taskGroupHead, 'task']]
 }
 check(!settingsView.nodes.some(node => node.props?.className === 'tk-sec'),
   'the Settings page still wraps its sections in inspector boxes')
-check(settingsView.nodes.filter(node => node.props?.className === 'tk-set-switch').length === 9,
-  'the Settings page does not render its nine booleans as switches')
+check(settingsView.nodes.filter(node => node.props?.className === 'tk-set-switch').length === 10,
+  'the Settings page does not render its ten booleans as switches')
 check(settingsView.nodes.filter(node => node.props?.className === 'tk-set-switch-input')
   .every(node => node.props?.type === 'checkbox'),
 'the settings switch no longer wraps a real checkbox')
@@ -2565,21 +2594,23 @@ check(clampedRoot?.props?.style?.zoom === 0.8,
 resetSlots()
 const clampedSettings = surface(settingsSection({ t: key => key }))
 const settingBoxes = clampedSettings.nodes.filter(node => node.props?.type === 'checkbox')
-check(settingBoxes.length === 9, 'the Settings page lost a checkbox')
+check(settingBoxes.length === 10, 'the Settings page lost a checkbox')
 check(settingBoxes[0]?.props?.checked === true && settingBoxes[1]?.props?.checked === true
   && settingBoxes[2]?.props?.checked === false && settingBoxes[3]?.props?.checked === false,
 'the Settings page does not render the sanitized booleans')
 check(settingBoxes[4]?.props?.checked === true && settingBoxes[4]?.props?.['aria-label'] === 'setAnimateText',
   'the change-animation switch is missing or does not default to on')
-check(settingBoxes[5]?.props?.checked === false && settingBoxes[5]?.props?.['aria-label'] === 'setShowAgentModel',
+check(settingBoxes[5]?.props?.checked === true && settingBoxes[5]?.props?.['aria-label'] === 'setIdleAgentsFirst',
+  'the idle-first switch is missing or does not default to on')
+check(settingBoxes[6]?.props?.checked === false && settingBoxes[6]?.props?.['aria-label'] === 'setShowAgentModel',
   'the agent-model switch is missing or does not default to off')
-check(settingBoxes[6]?.props?.checked === false && settingBoxes[6]?.props?.['aria-label'] === 'setShowModelProvider',
+check(settingBoxes[7]?.props?.checked === false && settingBoxes[7]?.props?.['aria-label'] === 'setShowModelProvider',
   'the provider switch is missing or does not default to off')
-check(settingBoxes[7]?.props?.checked === true && settingBoxes[7]?.props?.['aria-label'] === 'setShowModelName',
+check(settingBoxes[8]?.props?.checked === true && settingBoxes[8]?.props?.['aria-label'] === 'setShowModelName',
   'the model-name switch is missing or does not default to on')
-check(settingBoxes[8]?.props?.checked === true && settingBoxes[8]?.props?.['aria-label'] === 'setShowModelEffort',
+check(settingBoxes[9]?.props?.checked === true && settingBoxes[9]?.props?.['aria-label'] === 'setShowModelEffort',
   'the effort switch is missing or does not default to on')
-check(settingBoxes.slice(6).every(box => box?.props?.disabled === true),
+check(settingBoxes.slice(7).every(box => box?.props?.disabled === true),
   'a model-line part switch is enabled while the agent model line is off')
 const settingTextareas = clampedSettings.nodes.filter(node => node.props?.className === 'tk-set-text')
 const settingTextarea = settingTextareas[0]

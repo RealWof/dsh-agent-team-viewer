@@ -1691,11 +1691,14 @@
 
       /** The same rows, grouped by the status the task columns use. */
       const agentColumns = useMemo(() => {
-        const groups = AGENT_COLUMNS.map(column => ({ ...column, agents: [] }))
+        const order = settings.idleAgentsFirst === true
+          ? AGENT_COLUMNS
+          : AGENT_COLUMNS_PREVIOUS.map(key => AGENT_COLUMNS.find(column => column.key === key))
+        const groups = order.map(column => ({ ...column, agents: [] }))
         for (const agent of stripAgents) {
           const key = agent.running ? 'active' : agent.completed ? 'done' : 'idle'
-          const group = groups.find(candidate => candidate.key === key) ?? groups[groups.length - 1]
-          group.agents.push(agent)
+          const group = groups.find(candidate => candidate.key === key)
+          if (group !== undefined) group.agents.push(agent)
         }
         // The Lead is pinned on top of its own column, without a group head.
         // The rest follow the role/custom grouping when a switch is on; with

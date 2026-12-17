@@ -74,10 +74,11 @@ the settings document and an edit applies on the next board refresh.
   <img src="docs/screenshots/task-dialog.png" width="640" alt="Task dialog with description, timeline, agent block, dependencies and write scopes" />
 </p>
 
-- **Agent groups.** The Lead and its subagent tree, grouped by the same statuses the columns use — in
-  progress, done, idle — including agents that own no task. The Lead always opens its own group,
-  so the main session never hides behind its workers. A row shows the tasks it owns, its run
-  duration, tokens, agent-hours and API-equivalent cost.
+- **Agent groups.** The Lead and its subagent tree, grouped by the same statuses the columns use — idle,
+  in progress, done — including agents that own no task. The Lead always opens its own group,
+  so the main session never hides behind its workers. **Idle agents first** is on by default; turn it
+  off in the view settings to restore the previous in progress, done, idle order. A row shows the tasks
+  it owns, its run duration, tokens, agent-hours and API-equivalent cost.
 
 <p align="center">
   <img src="docs/screenshots/panel-light.png" width="640" alt="Agent groups and their metrics in a narrow right panel" />

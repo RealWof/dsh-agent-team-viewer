@@ -159,5 +159,7 @@
       setShowModelNameHint: 'Garde l\u2019identifiant du modèle dans la ligne de l\u2019agent.',
       setShowModelEffort: 'Afficher l\u2019effort de raisonnement',
       setShowModelEffortHint: 'Garde le niveau de raisonnement dans la ligne de l\u2019agent.',
+      setIdleAgentsFirst: 'Agents inactifs en premier',
+      setIdleAgentsFirstHint: 'Place les agents sans activité dans la première colonne ; désactivez-le pour revenir à En cours → Terminées → Inactifs.',
       agentModeHint: 'Les agents continuables gardent leur session pour les messages suivants ; les agents ponctuels finissent avec la tâche ; les agents externes travaillent hors de ce tableau.',
     }

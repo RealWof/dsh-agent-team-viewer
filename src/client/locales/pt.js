@@ -159,5 +159,7 @@
       setShowModelNameHint: 'Mantém o id do modelo na linha do agente.',
       setShowModelEffort: 'Mostrar o esforço de raciocínio',
       setShowModelEffortHint: 'Mantém o nível de raciocínio na linha do agente.',
+      setIdleAgentsFirst: 'Agentes inativos primeiro',
+      setIdleAgentsFirstHint: 'Coloca os agentes sem atividade na primeira coluna; desative para voltar a Em andamento → Concluídas → Inativos.',
       agentModeHint: 'Agentes continuáveis mantêm a sessão para mensagens de seguimento; agentes de uso único terminam com a tarefa; agentes externos rodam fora deste quadro.',
     }

@@ -136,15 +136,18 @@ window.__ModuleLoader__.load({
     ]
 
     /**
-     * The agents broken down by the same statuses the task board uses: running,
-     * completed, and never run. Each group renders like a task column.
+     * The agents broken down by the same statuses the task board uses: never
+     * run, running, and completed. Idle leads by default so the agents that
+     * need attention sit near the top; each group renders like a task column.
      * @type {ReadonlyArray<{ key: string, activity: string, state: string, labelKey: string }>}
      */
     const AGENT_COLUMNS = [
+      { key: 'idle', activity: 'inactive', state: 'idle', labelKey: 'colAgentIdle' },
       { key: 'active', activity: 'running', state: 'ongoing', labelKey: 'colActive' },
       { key: 'done', activity: 'completed', state: 'done', labelKey: 'colDone' },
-      { key: 'idle', activity: 'inactive', state: 'idle', labelKey: 'colAgentIdle' },
     ]
+    /** The previous column order, restored by turning `idleAgentsFirst` off. */
+    const AGENT_COLUMNS_PREVIOUS = ['active', 'done', 'idle']
 
     /** Task status -> the product's state name, keyed like the Team task list. */
     const STATUS_STATES = { pending: 'idle', in_progress: 'ongoing', completed: 'done' }
@@ -312,10 +315,11 @@ window.__ModuleLoader__.load({
      * Subagents menu's, and the model line is opt-in. `showModelProvider`,
      * `showModelName` and `showModelEffort` pick the parts of that line; the
      * provider stays off by default.
-     * @type {{ autoRoleGroups: boolean, customGroups: boolean, customGroupsText: string, taskCustomGroups: boolean, taskCustomGroupsText: string, sort: string, animateCards: boolean, animationMs: number, animateText: boolean, uiScale: number, dialogScale: number, showAgentModel: boolean, showModelProvider: boolean, showModelName: boolean, showModelEffort: boolean }}
+     * @type {{ autoRoleGroups: boolean, idleAgentsFirst: boolean, customGroups: boolean, customGroupsText: string, taskCustomGroups: boolean, taskCustomGroupsText: string, sort: string, animateCards: boolean, animationMs: number, animateText: boolean, uiScale: number, dialogScale: number, showAgentModel: boolean, showModelProvider: boolean, showModelName: boolean, showModelEffort: boolean }}
      */
     const VIEW_SETTINGS_DEFAULTS = {
       autoRoleGroups: true,
+      idleAgentsFirst: true,
       customGroups: false,
       customGroupsText: '',
       taskCustomGroups: false,
@@ -364,6 +368,7 @@ window.__ModuleLoader__.load({
       const sort = VIEW_SORTS.includes(read('sort')) ? read('sort') : VIEW_SETTINGS_DEFAULTS.sort
       return {
         autoRoleGroups: boolean(read('autoRoleGroups'), VIEW_SETTINGS_DEFAULTS.autoRoleGroups),
+        idleAgentsFirst: boolean(read('idleAgentsFirst'), VIEW_SETTINGS_DEFAULTS.idleAgentsFirst),
         customGroups: boolean(read('customGroups'), VIEW_SETTINGS_DEFAULTS.customGroups),
         customGroupsText: typeof read('customGroupsText') === 'string'
           ? read('customGroupsText')
@@ -685,6 +690,7 @@ window.__ModuleLoader__.load({
             VIEW_SCALE_MIN, VIEW_SCALE_MAX, VIEW_SCALE_STEP, formatScale)),
 
         h(SettingsGroup, { title: t('agentsHeading'), icon: 'users' },
+          switchRow('idleAgentsFirst', t('setIdleAgentsFirst'), t('setIdleAgentsFirstHint')),
           switchRow('showAgentModel', t('setShowAgentModel'), t('setShowAgentModelHint')),
           switchRow('showModelProvider', t('setShowModelProvider'), t('setShowModelProviderHint'), false,
             settings.showAgentModel !== true),
@@ -875,6 +881,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: 'Keeps the model id in the agent model line.',
       setShowModelEffort: 'Show the reasoning effort',
       setShowModelEffortHint: 'Keeps the reasoning level in the agent model line.',
+      setIdleAgentsFirst: 'Idle agents first',
+      setIdleAgentsFirstHint: 'Puts agents without activity in the first column; turn off to restore In progress → Done → Idle.',
       agentModeHint: 'Continuable agents keep their session for follow-up messages; one-shot agents finish after the task; external agents run outside this board.',
     }
 
@@ -1039,6 +1047,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: 'Оставляет идентификатор модели в строке модели агента.',
       setShowModelEffort: 'Показывать уровень рассуждений',
       setShowModelEffortHint: 'Оставляет уровень рассуждений в строке модели агента.',
+      setIdleAgentsFirst: 'Сначала без активности',
+      setIdleAgentsFirstHint: 'Ставит агентов без активности в первую колонку; выключите, чтобы вернуть порядок «В работе → Готово → Без активности».',
       agentModeHint: 'Продолжаемые агенты сохраняют сессию для следующих сообщений; одноразовые завершаются после задачи; внешние работают вне этой доски.',
     }
 
@@ -1203,6 +1213,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: '在代理模型行中保留模型 ID。',
       setShowModelEffort: '显示推理等级',
       setShowModelEffortHint: '在代理模型行中保留推理等级。',
+      setIdleAgentsFirst: '空闲代理优先',
+      setIdleAgentsFirstHint: '将没有活动的代理放在第一列；关闭后恢复为“进行中 → 已完成 → 空闲”。',
       agentModeHint: '可续代理会保留会话以便后续消息；一次性代理在任务完成后结束；外部代理在此看板之外运行。',
     }
 
@@ -1367,6 +1379,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: 'エージェントのモデル行にモデル ID を残します。',
       setShowModelEffort: '推論レベルを表示',
       setShowModelEffortHint: 'エージェントのモデル行に推論レベルを残します。',
+      setIdleAgentsFirst: '待機中のエージェントを先頭に',
+      setIdleAgentsFirstHint: '活動のないエージェントを最初の列に表示します。オフにすると「進行中 → 完了 → 待機中」に戻ります。',
       agentModeHint: '継続可能なエージェントはフォローアップ用にセッションを保持し、ワンショットはタスク後に終了し、外部エージェントはこのボードの外で動作します。',
     }
 
@@ -1531,6 +1545,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: 'Mantiene el id del modelo en la línea del agente.',
       setShowModelEffort: 'Mostrar el esfuerzo de razonamiento',
       setShowModelEffortHint: 'Mantiene el nivel de razonamiento en la línea del agente.',
+      setIdleAgentsFirst: 'Agentes inactivos primero',
+      setIdleAgentsFirstHint: 'Coloca los agentes sin actividad en la primera columna; desactívalo para volver a En curso → Hechas → Inactivos.',
       agentModeHint: 'Los agentes continuables conservan su sesión para mensajes posteriores; los de un solo uso terminan con la tarea; los externos se ejecutan fuera de este tablero.',
     }
 
@@ -1695,6 +1711,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: 'Garde l\u2019identifiant du modèle dans la ligne de l\u2019agent.',
       setShowModelEffort: 'Afficher l\u2019effort de raisonnement',
       setShowModelEffortHint: 'Garde le niveau de raisonnement dans la ligne de l\u2019agent.',
+      setIdleAgentsFirst: 'Agents inactifs en premier',
+      setIdleAgentsFirstHint: 'Place les agents sans activité dans la première colonne ; désactivez-le pour revenir à En cours → Terminées → Inactifs.',
       agentModeHint: 'Les agents continuables gardent leur session pour les messages suivants ; les agents ponctuels finissent avec la tâche ; les agents externes travaillent hors de ce tableau.',
     }
 
@@ -1859,6 +1877,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: 'Behält die Modell-ID in der Modellzeile des Agenten.',
       setShowModelEffort: 'Denkaufwand anzeigen',
       setShowModelEffortHint: 'Behält die Denkstufe in der Modellzeile des Agenten.',
+      setIdleAgentsFirst: 'Inaktive Agenten zuerst',
+      setIdleAgentsFirstHint: 'Setzt Agenten ohne Aktivität in die erste Spalte; ausschalten, um wieder auf In Arbeit → Fertig → Inaktiv zu wechseln.',
       agentModeHint: 'Fortsetzbare Agenten behalten ihre Sitzung für Folgenachrichten; Einmal-Agenten enden mit der Aufgabe; externe Agenten laufen außerhalb dieses Boards.',
     }
 
@@ -2023,6 +2043,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: 'Mantém o id do modelo na linha do agente.',
       setShowModelEffort: 'Mostrar o esforço de raciocínio',
       setShowModelEffortHint: 'Mantém o nível de raciocínio na linha do agente.',
+      setIdleAgentsFirst: 'Agentes inativos primeiro',
+      setIdleAgentsFirstHint: 'Coloca os agentes sem atividade na primeira coluna; desative para voltar a Em andamento → Concluídas → Inativos.',
       agentModeHint: 'Agentes continuáveis mantêm a sessão para mensagens de seguimento; agentes de uso único terminam com a tarefa; agentes externos rodam fora deste quadro.',
     }
 
@@ -4840,11 +4862,14 @@ window.__ModuleLoader__.load({
 
       /** The same rows, grouped by the status the task columns use. */
       const agentColumns = useMemo(() => {
-        const groups = AGENT_COLUMNS.map(column => ({ ...column, agents: [] }))
+        const order = settings.idleAgentsFirst === true
+          ? AGENT_COLUMNS
+          : AGENT_COLUMNS_PREVIOUS.map(key => AGENT_COLUMNS.find(column => column.key === key))
+        const groups = order.map(column => ({ ...column, agents: [] }))
         for (const agent of stripAgents) {
           const key = agent.running ? 'active' : agent.completed ? 'done' : 'idle'
-          const group = groups.find(candidate => candidate.key === key) ?? groups[groups.length - 1]
-          group.agents.push(agent)
+          const group = groups.find(candidate => candidate.key === key)
+          if (group !== undefined) group.agents.push(agent)
         }
         // The Lead is pinned on top of its own column, without a group head.
         // The rest follow the role/custom grouping when a switch is on; with

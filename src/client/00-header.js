@@ -125,15 +125,18 @@
     ]
 
     /**
-     * The agents broken down by the same statuses the task board uses: running,
-     * completed, and never run. Each group renders like a task column.
+     * The agents broken down by the same statuses the task board uses: never
+     * run, running, and completed. Idle leads by default so the agents that
+     * need attention sit near the top; each group renders like a task column.
      * @type {ReadonlyArray<{ key: string, activity: string, state: string, labelKey: string }>}
      */
     const AGENT_COLUMNS = [
+      { key: 'idle', activity: 'inactive', state: 'idle', labelKey: 'colAgentIdle' },
       { key: 'active', activity: 'running', state: 'ongoing', labelKey: 'colActive' },
       { key: 'done', activity: 'completed', state: 'done', labelKey: 'colDone' },
-      { key: 'idle', activity: 'inactive', state: 'idle', labelKey: 'colAgentIdle' },
     ]
+    /** The previous column order, restored by turning `idleAgentsFirst` off. */
+    const AGENT_COLUMNS_PREVIOUS = ['active', 'done', 'idle']
 
     /** Task status -> the product's state name, keyed like the Team task list. */
     const STATUS_STATES = { pending: 'idle', in_progress: 'ongoing', completed: 'done' }

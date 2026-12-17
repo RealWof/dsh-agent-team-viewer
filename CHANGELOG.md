@@ -8,6 +8,9 @@ All notable changes to this plugin are documented here. The format follows
 
 ### Added
 
+- Agents without activity now lead the **Agents** section: the status columns default to idle, in
+  progress, done, and the **Idle agents first** view setting restores the previous in progress, done,
+  idle order when turned off.
 - The **Agent Team Viewer** view settings (grouping, sorting, motion, zoom and the agent model
   line) now also appear on the plugin's own page in **Plugins**, between its description and its
   rows, beside the existing **Agent Team Viewer** page in DSH Settings.

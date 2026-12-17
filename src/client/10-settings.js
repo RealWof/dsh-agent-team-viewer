@@ -32,10 +32,11 @@
      * Subagents menu's, and the model line is opt-in. `showModelProvider`,
      * `showModelName` and `showModelEffort` pick the parts of that line; the
      * provider stays off by default.
-     * @type {{ autoRoleGroups: boolean, customGroups: boolean, customGroupsText: string, taskCustomGroups: boolean, taskCustomGroupsText: string, sort: string, animateCards: boolean, animationMs: number, animateText: boolean, uiScale: number, dialogScale: number, showAgentModel: boolean, showModelProvider: boolean, showModelName: boolean, showModelEffort: boolean }}
+     * @type {{ autoRoleGroups: boolean, idleAgentsFirst: boolean, customGroups: boolean, customGroupsText: string, taskCustomGroups: boolean, taskCustomGroupsText: string, sort: string, animateCards: boolean, animationMs: number, animateText: boolean, uiScale: number, dialogScale: number, showAgentModel: boolean, showModelProvider: boolean, showModelName: boolean, showModelEffort: boolean }}
      */
     const VIEW_SETTINGS_DEFAULTS = {
       autoRoleGroups: true,
+      idleAgentsFirst: true,
       customGroups: false,
       customGroupsText: '',
       taskCustomGroups: false,
@@ -84,6 +85,7 @@
       const sort = VIEW_SORTS.includes(read('sort')) ? read('sort') : VIEW_SETTINGS_DEFAULTS.sort
       return {
         autoRoleGroups: boolean(read('autoRoleGroups'), VIEW_SETTINGS_DEFAULTS.autoRoleGroups),
+        idleAgentsFirst: boolean(read('idleAgentsFirst'), VIEW_SETTINGS_DEFAULTS.idleAgentsFirst),
         customGroups: boolean(read('customGroups'), VIEW_SETTINGS_DEFAULTS.customGroups),
         customGroupsText: typeof read('customGroupsText') === 'string'
           ? read('customGroupsText')
@@ -405,6 +407,7 @@
             VIEW_SCALE_MIN, VIEW_SCALE_MAX, VIEW_SCALE_STEP, formatScale)),
 
         h(SettingsGroup, { title: t('agentsHeading'), icon: 'users' },
+          switchRow('idleAgentsFirst', t('setIdleAgentsFirst'), t('setIdleAgentsFirstHint')),
           switchRow('showAgentModel', t('setShowAgentModel'), t('setShowAgentModelHint')),
           switchRow('showModelProvider', t('setShowModelProvider'), t('setShowModelProviderHint'), false,
             settings.showAgentModel !== true),

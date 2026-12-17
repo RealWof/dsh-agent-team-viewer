@@ -159,5 +159,7 @@
       setShowModelNameHint: 'エージェントのモデル行にモデル ID を残します。',
       setShowModelEffort: '推論レベルを表示',
       setShowModelEffortHint: 'エージェントのモデル行に推論レベルを残します。',
+      setIdleAgentsFirst: '待機中のエージェントを先頭に',
+      setIdleAgentsFirstHint: '活動のないエージェントを最初の列に表示します。オフにすると「進行中 → 完了 → 待機中」に戻ります。',
       agentModeHint: '継続可能なエージェントはフォローアップ用にセッションを保持し、ワンショットはタスク後に終了し、外部エージェントはこのボードの外で動作します。',
     }
