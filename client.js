@@ -69,8 +69,15 @@ window.__ModuleLoader__.load({
     const LEDGER_LIMIT = 400
     /** Re-render cadence for the ticking "running for" label, in milliseconds. */
     const TICK_MS = 15000
-    /** Session-list refresh cadence while the board is open, in milliseconds. */
+    /** Refresh cadence while an awake board has work to follow, in milliseconds. */
     const REFRESH_MS = 20000
+    /**
+     * How long a hidden board stays awake after its last running agent or live
+     * job settles. Timers and polling stop at once; this short window only
+     * lets trailing turn-end projections and cost updates land (and get their
+     * timeline stamps) before the board goes to sleep.
+     */
+    const WORK_SETTLE_MS = 3000
     /**
      * How long the task dialog waits for a never-opened agent's Chat target to
      * publish its final answer. The retained session opens its history in the
@@ -3300,7 +3307,7 @@ window.__ModuleLoader__.load({
      * visible board's task transition must not re-render every background
      * board. On return the effect re-reads the live ledger, and the listener
      * continues from there.
-     * @param active - whether the calling board is on screen; defaults to true.
+     * @param active - whether the calling board's data layer is awake; defaults to true.
      * @returns the current ledger, re-read on every change while active.
      */
     function useLedger(active = true) {
@@ -4470,7 +4477,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Watch the job rosters of the given sessions while the board is visible,
+     * Watch the job rosters of the given sessions while the board's data layer is awake,
      * and read them again on every change. Only the rosters are read: no
      * observation stream, no kill. Without the jobs service the board renders
      * exactly as before, because every call degrades to "nothing".
@@ -4482,7 +4489,7 @@ window.__ModuleLoader__.load({
      * the board up immediately.
      * @param services - the injected face: `jobsSnapshot`, `watchJobs`, `subscribeJobs`.
      * @param sessionIds - the sessions to watch, already capped by the caller.
-     * @param active - whether the board is on screen; defaults to true.
+     * @param active - whether the board's data layer is awake; defaults to true.
      * @returns `{ byAgent }`; `byAgent` holds only watched agents, and is empty
      *   when the jobs service is absent.
      */
@@ -4578,7 +4585,7 @@ window.__ModuleLoader__.load({
      * without reopening the whole tree's history.
      * @param services - the injected face: `subscribeSessionErrors`, `loadSessionError`.
      * @param agents - the strip rows, including the Lead, in render order.
-     * @param active - whether the board is on screen; defaults to true.
+     * @param active - whether the board's data layer is awake; defaults to true.
      * @returns a map from agent id to `{ message, code?, at }`; only agents
      *   that are not running appear in it.
      */
@@ -4779,17 +4786,15 @@ window.__ModuleLoader__.load({
      * @param props - the slot's framework props (`useProjection`, `useSessions`,
      *   `useSessionStatus`, `sessionId`).
      * @param services - the injected face: `faceOf`, `refreshProjections`, `loadCosts`, `listState`, `subscribeList`.
-     * @param visible - whether the board is on screen; a hidden board keeps
-     *   the last snapshot it drew without re-rendering on store updates, and
-     *   runs no timers, polls, watches or backfills until it returns.
+     * @param visible - whether the board is on screen. A hidden board still
+     *   stays awake while its tree has ongoing work (a running agent or a live
+     *   background job) so its timeline stamps, metrics and costs keep up; it
+     *   sleeps when idle and wakes again when work starts.
      * @returns the model the board renders.
      */
     function useTeamModel(props, services, visible = true) {
       const { t } = props
-      const active = visible !== false
-      // The card order, the agent order and the grouping all follow the view
-      // settings, so the model subscribes to the same browser-local store.
-      const [settings] = useViewSettings(active)
+      const visibleNow = visible !== false
       // The seat supplies these hooks for session-scoped slots. Fall back to
       // the injected session-list face when a host build does not, so the board
       // still renders instead of failing on an absent prop.
@@ -4798,47 +4803,68 @@ window.__ModuleLoader__.load({
       // `useSessionStatus` is a global standard prop, so every slot gets it; the
       // fallback keeps an older host rendering with the list summary alone.
       const useStatusProp = typeof props.useSessionStatus === 'function' ? props.useSessionStatus : null
-      // While the board is hidden, each selector returns the last snapshot it
-      // handed the component. The stores keep updating their own snapshots,
-      // but the background component sees an unchanged selection and does not
-      // re-render; becoming visible returns the live snapshot on that render.
+      // The tree's session ids, refreshed after every render. The tiny activity
+      // selector below reads only whether one of them is running: a hidden
+      // idle board thus re-renders when work starts or stops in its own tree,
+      // not for other Sessions or other status churn.
+      const trackedIds = useRef([])
+      const activitySelector = useCallback(value => {
+        if (value === null || value === undefined || typeof value.get !== 'function') return false
+        for (const id of trackedIds.current) {
+          if (value.get(id)?.running === true) return true
+        }
+        return false
+      }, [])
+      const treeRunning = useStatusProp === null ? false : useStatusProp(activitySelector) === true
+      // `awake` means the data layer is live: the board is visible, or its tree
+      // still has work. State (not a render-local constant) lets the job,
+      // ledger, error and polling effects see the wake/sleep transition.
+      const [awake, setAwake] = useState(visibleNow)
+      // The card order, the agent order and the grouping all follow the view
+      // settings, so the model subscribes to the same browser-local store.
+      const [settings] = useViewSettings(awake)
+      // While asleep, each selector returns the last snapshot it handed the
+      // component. The stores keep updating their own snapshots, but the
+      // background component sees an unchanged selection and does not
+      // re-render. Waking hands the hooks the live snapshot again without
+      // resetting any board state.
       const heldProjection = useRef(undefined)
       const projectionSelector = useCallback(value => {
-        if (active === true) {
+        if (awake === true) {
           heldProjection.current = value
           return value
         }
         return heldProjection.current
-      }, [active])
+      }, [awake])
       const own = useProjectionProp === null ? undefined : useProjectionProp(TEAM_PROJECTION, projectionSelector)
       const [, setVersion] = useState(0)
       const heldState = useRef(undefined)
       const sessionsSelector = useCallback(snapshot => {
-        if (active === true) {
+        if (awake === true) {
           heldState.current = snapshot
           return snapshot
         }
         return heldState.current
-      }, [active])
+      }, [awake])
       const state = useSessionsProp === null
         ? services.listState()
         : useSessionsProp(sessionsSelector)
       const heldStatuses = useRef(undefined)
       const statusesSelector = useCallback(value => {
-        if (active === true) {
+        if (awake === true) {
           heldStatuses.current = value
           return value
         }
         return heldStatuses.current
-      }, [active])
+      }, [awake])
       const statuses = useStatusProp === null ? undefined : useStatusProp(statusesSelector)
       useEffect(() => {
-        if (active !== true) return undefined
+        if (awake !== true) return undefined
         if (useSessionsProp !== null) return undefined
         setVersion(value => value + 1)
         return services.subscribeList(() => { setVersion(value => value + 1) })
         // Both props and services are stable for the life of the mount.
-      }, [active, services])
+      }, [awake, services])
 
       const resolved = useMemo(() => resolveTeam(state, props.sessionId, own), [state, props.sessionId, own])
       const team = resolved.team
@@ -4847,7 +4873,7 @@ window.__ModuleLoader__.load({
       const tree = useMemo(() => collectAgents(state, rootId, statuses, limit), [state, rootId, statuses, limit])
       const agents = tree.agents
       const agentIds = tree.childIds
-      const ledger = useLedger(active)
+      const ledger = useLedger(awake)
       const [costs, setCosts] = useState({})
       const [now, setNow] = useState(() => Date.now())
       const [costState, setCostState] = useState('idle')
@@ -4873,9 +4899,9 @@ window.__ModuleLoader__.load({
       }, [services])
 
       useEffect(() => {
-        if (active !== true || limitKnown.current === true) return
+        if (awake !== true || limitKnown.current === true) return
         readLimit()
-      }, [active, readLimit])
+      }, [awake, readLimit])
 
       const tasks = useMemo(() => {
         const list = Array.isArray(team?.tasks) ? team.tasks : []
@@ -4883,16 +4909,9 @@ window.__ModuleLoader__.load({
       }, [team])
 
       useEffect(() => {
-        if (active !== true) return
+        if (awake !== true) return
         noteObservations(tasks)
-      }, [active, tasks])
-
-      useEffect(() => {
-        if (active !== true) return undefined
-        setNow(Date.now())
-        const timer = window.setInterval(() => { setNow(Date.now()) }, TICK_MS)
-        return () => { window.clearInterval(timer) }
-      }, [active])
+      }, [awake, tasks])
 
       /** The Lead session as an agent-shaped row, so owner lookups cover it too. */
       const lead = useMemo(() => {
@@ -4954,9 +4973,10 @@ window.__ModuleLoader__.load({
           return String(left.name).localeCompare(String(right.name))
         })
       }, [agents, lead])
+      trackedIds.current = stripAgents.map(agent => agent.id)
 
       /** The failed-last-turn marks of the strip, per mount and by agent id. */
-      const agentErrors = useAgentErrors(services, stripAgents, active)
+      const agentErrors = useAgentErrors(services, stripAgents, awake)
 
       /**
        * The sessions whose job rosters the board watches. The strip lists the
@@ -4974,16 +4994,56 @@ window.__ModuleLoader__.load({
       }, [stripAgents])
 
       /** The attributed jobs of every watched agent; read-only and optional. */
-      const jobs = useAgentJobs(services, jobsIds, active)
+      const jobs = useAgentJobs(services, jobsIds, awake)
+
+      // A live job keeps the tree busy after its launching agent's turn ended:
+      // the background time and elapsed counters keep moving until it settles.
+      const jobsLive = useMemo(() => {
+        for (const id of Object.keys(jobs.byAgent)) {
+          const rows = jobs.byAgent[id]
+          if (!Array.isArray(rows)) continue
+          for (const row of rows) {
+            if (row !== null && typeof row === 'object' && JOB_LIVE[row.status] === true) return true
+          }
+        }
+        return false
+      }, [jobs.byAgent])
+      const hasWork = stripAgents.some(agent => agent.running === true) || jobsLive
+      // A hidden board wakes when its own tree starts running. Once no agent
+      // runs and no job is live its timers and polling stop at once, while a
+      // short settle window keeps the data layer live for trailing turn-end
+      // projections and cost updates before the board actually sleeps. A
+      // visible board is always awake, but its timers/polls still need work.
+      const shouldAwake = visibleNow || hasWork || (awake !== true && treeRunning === true)
+      useEffect(() => {
+        if (shouldAwake) {
+          if (awake !== true) setAwake(true)
+          return undefined
+        }
+        if (awake !== true) return undefined
+        if (typeof window.setTimeout !== 'function') {
+          setAwake(false)
+          return undefined
+        }
+        const timer = window.setTimeout(() => { setAwake(false) }, WORK_SETTLE_MS)
+        return () => { window.clearTimeout(timer) }
+      }, [awake, shouldAwake])
+
+      useEffect(() => {
+        if (awake !== true || hasWork !== true) return undefined
+        setNow(Date.now())
+        const timer = window.setInterval(() => { setNow(Date.now()) }, TICK_MS)
+        return () => { window.clearInterval(timer) }
+      }, [awake, hasWork])
 
       // Settled JobViews are dropped with their owner session, so the roster
       // alone cannot total the lifetime background time: fold each roster
       // change into the browser store. Live jobs are already counted up to
       // this moment, so the ticking clock does not need this effect.
       useEffect(() => {
-        if (active !== true) return
+        if (awake !== true) return
         noteBackground(jobs.byAgent, Date.now())
-      }, [active, jobs.byAgent])
+      }, [awake, jobs.byAgent])
 
       /** The same rows, grouped by the status the task columns use. */
       const agentColumns = useMemo(() => {
@@ -5152,11 +5212,16 @@ window.__ModuleLoader__.load({
       }, [costIds.join(','), agentIds.join(','), rootId, props.sessionId, services, readLimit])
 
       useEffect(() => {
-        if (active !== true) return undefined
+        if (awake !== true) return undefined
         pull(false)
+        return undefined
+      }, [awake, hasWork, pull])
+
+      useEffect(() => {
+        if (awake !== true || hasWork !== true) return undefined
         const timer = window.setInterval(() => { pull(false) }, REFRESH_MS)
         return () => { window.clearInterval(timer) }
-      }, [active, pull])
+      }, [awake, hasWork, pull])
 
       const refresh = useCallback(() => {
         setNow(Date.now())

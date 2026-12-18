@@ -3635,20 +3635,42 @@ persistRefs = false
 deferCleanups = false
 resetSlots()
 
-/* --- Background boards pause while hidden and resume on return -------- */
+/* --- Boards sleep when idle, wake on work and keep hidden work current -- */
 
 {
   const calls = {
     intervals: 0, costs: 0, refreshes: 0, watches: 0, jobSubs: 0, errorLoads: 0, errorSubs: 0,
   }
+  const resetCalls = () => {
+    calls.intervals = 0
+    calls.costs = 0
+    calls.refreshes = 0
+    calls.watches = 0
+    calls.jobSubs = 0
+    calls.errorLoads = 0
+  }
   // A fresh bundle copy owns the window it was loaded with, so give it a spy
   // for the two interval functions instead of patching the shared stub.
   let gateCaptured
+  let nextGateTimer = 1
+  const gateTimers = new Map()
   const gateWindow = {
     ...globalThis.window,
     __ModuleLoader__: { load: definition => { gateCaptured = definition } },
     setInterval: () => { calls.intervals += 1; return calls.intervals },
     clearInterval: () => {},
+    setTimeout: (callback) => {
+      const id = nextGateTimer
+      nextGateTimer += 1
+      gateTimers.set(id, callback)
+      return id
+    },
+    clearTimeout: (id) => { gateTimers.delete(id) },
+  }
+  const runGateTimers = () => {
+    const callbacks = [...gateTimers.values()]
+    gateTimers.clear()
+    for (const callback of callbacks) callback()
   }
   new Function('window', artifact)(gateWindow)
   const gatePlugin = gateCaptured.factory((name) => {
@@ -3659,61 +3681,164 @@ resetSlots()
   const gateTabBody = tabBody
   check(calls.intervals === 0, 'plugin apply started an interval before any board was visible')
 
+  const gateState = JSON.parse(JSON.stringify(listState))
+  gateState.projectionsBySession.root.values.agentTeam.tasks.push({
+    id: 'task-gate-hidden', revision: 1, subject: 'Hidden background task', description: '',
+    status: 'in_progress', blockedBy: [], writeScopes: [], ready: true, writeScopeWarnings: [],
+    ownerId: 'session-a', ownerName: 'builder',
+  })
+  let gateTeam = gateState.projectionsBySession.root.values.agentTeam
+  const updateGateTask = status => {
+    gateTeam = {
+      ...gateTeam,
+      tasks: gateTeam.tasks.map(task => task.id === 'task-gate-hidden' ? { ...task, status } : task),
+    }
+    gateState.projectionsBySession = {
+      ...gateState.projectionsBySession,
+      root: {
+        ...gateState.projectionsBySession.root,
+        values: { ...gateState.projectionsBySession.root.values, agentTeam: gateTeam },
+      },
+    }
+  }
+  const gateProjection = (key, selector) => {
+    const value = key === 'agentTeam' ? gateTeam : undefined
+    return typeof selector === 'function' ? selector(value) : value
+  }
+  const statusMap = new Map()
+  const setRunning = ids => {
+    const running = new Set(ids)
+    for (const id of ['root', 'session-a', 'session-b']) statusMap.set(id, { running: running.has(id) })
+  }
+  setRunning([])
+  let jobRows = {}
   const gateServices = {
     ...props.services,
+    pluginLimit: async () => -1,
     refreshProjections: () => { calls.refreshes += 1 },
     loadCosts: async () => {
       calls.costs += 1
       return { 'session-a': { equivalentUsd: 1, realUsd: 0, found: true } }
     },
+    jobsSnapshot: () => ({ rows: jobRows, observed: {} }),
     watchJobs: () => { calls.watches += 1; return () => {} },
     subscribeJobs: () => { calls.jobSubs += 1; return () => {} },
     loadSessionError: async () => { calls.errorLoads += 1; return undefined },
     subscribeSessionErrors: () => { calls.errorSubs += 1; return () => {} },
   }
-  const statusMap = new Map([
-    ['root', { running: true }],
-    ['session-a', { running: true }],
-    ['session-b', { running: false }],
-  ])
-  let visible = false
-  const gateProps = () => ({
-    t: key => key,
-    sessionId: 'session-a',
-    useTabInfo: () => ({ tab: { visible } }),
-    useProjection: () => undefined,
-    useSessions: selector => selector(listState),
-    useSessionStatus: selector => selector(statusMap),
-    services: gateServices,
-  })
+  const renderBoard = visible => {
+    resetHooks()
+    return surface(gateTabBody({
+      t: key => key,
+      sessionId: 'session-a',
+      useTabInfo: () => ({ tab: { visible } }),
+      useProjection: gateProjection,
+      useSessions: selector => selector(gateState),
+      useSessionStatus: selector => selector(statusMap),
+      services: gateServices,
+    }))
+  }
 
   resetSlots()
-  resetHooks()
+  persistRefs = true
   deferCleanups = true
-  surface(gateTabBody(gateProps()))
-  for (let flush = 0; flush < 4; flush += 1) await new Promise(resolve => setTimeout(resolve, 0))
-  check(calls.intervals === 0, 'a hidden board started timers: ' + calls.intervals)
-  check(calls.costs === 0, 'a hidden board polled the cost remote')
-  check(calls.refreshes === 0, 'a hidden board refreshed projections')
-  check(calls.watches === 0, 'a hidden board opened job roster watchers')
-  check(calls.jobSubs === 0, 'a hidden board subscribed to the jobs snapshot')
-  check(calls.errorLoads === 0, 'a hidden board backfilled session errors')
-  check(calls.errorSubs === 1, 'a hidden board must keep its one passive error-push listener')
-
-  visible = true
   resetHooks()
-  const resumed = surface(gateTabBody(gateProps()))
-  for (let flush = 0; flush < 6; flush += 1) await new Promise(resolve => setTimeout(resolve, 0))
-  check(resumed.texts.some(text => text === 'Wire the board'),
-    'a resumed board did not draw its tasks from the live snapshot')
-  check(calls.intervals === 2, 'a resumed board did not start its tick and refresh timers: ' + calls.intervals)
-  check(calls.costs === 1, 'a resumed board did not read costs exactly once: ' + calls.costs)
-  check(calls.refreshes > 0, 'a resumed board did not refresh its projections')
-  check(calls.watches === 3, 'a resumed board did not watch its three agent rosters: ' + calls.watches)
-  check(calls.jobSubs === 1, 'a resumed board did not subscribe to the jobs snapshot')
-  check(calls.errorLoads > 0, 'a resumed board did not backfill its settled agent errors')
+
+  // Visible but idle: the board draws once and loads its costs once, then
+  // starts no periodic timer or poll.
+  resetCalls()
+  const idleVisible = renderBoard(true)
+  for (let flush = 0; flush < 4; flush += 1) await new Promise(resolve => setTimeout(resolve, 0))
+  check(idleVisible.texts.some(text => text === 'Wire the board'),
+    'the visible idle board did not draw its tasks')
+  check(calls.intervals === 0, 'a visible idle board started periodic timers: ' + calls.intervals)
+  check(calls.costs === 1, 'a visible idle board did not load costs exactly once: ' + calls.costs)
+  check(calls.refreshes > 0, 'a visible idle board did not refresh its unseen projections')
+  check(calls.watches === 3, 'a visible idle board did not watch its agent rosters: ' + calls.watches)
+  check(calls.jobSubs === 1, 'a visible idle board did not subscribe to the jobs snapshot')
+  check(calls.errorLoads > 0, 'a visible idle board did not backfill its settled agent errors')
+
+  // Work starts in the visible board.
+  setRunning(['root', 'session-a'])
+  jobRows = {
+    'session-a': [{
+      id: 'gate-job-1', kind: 'bash', label: 'gate job', owner: 'session-a', status: 'running',
+      startedAt: Date.now() - 60_000, output: { total: 0, earliest: 0 },
+    }],
+  }
+  resetCalls()
+  renderBoard(true)
+  check(calls.intervals === 2, 'a working board did not start its tick and refresh timers: ' + calls.intervals)
+  check(calls.costs === 1, 'a working board did not refresh its costs')
+
+  // The user switches to another Session: work keeps the hidden board live.
+  resetCalls()
+  renderBoard(false)
+  check(calls.intervals === 2, 'a hidden board with running agents stopped its timers: ' + calls.intervals)
+  check(calls.costs === 1, 'a hidden board with running agents stopped reading costs')
+  check(calls.watches === 3, 'a hidden busy board dropped its job watchers: ' + calls.watches)
+  check(calls.jobSubs === 1, 'a hidden busy board dropped its jobs subscription')
+
+  // A task completing while hidden still gets its ledger stamp and the board
+  // keeps following the still-running work.
+  updateGateTask('completed')
+  resetCalls()
+  const hiddenCompletion = renderBoard(false)
+  const hiddenLedger = JSON.parse(storage.get('dsh.agent-team-viewer.observed.v1') ?? '{}')
+  check(typeof hiddenLedger['task-gate-hidden']?.c === 'number',
+    'a task completed while its board was hidden lost its completion stamp')
+  check(hiddenCompletion.texts.some(text => text === 'Hidden background task'),
+    'a hidden busy board did not keep its completed task in the rendered board')
+  check(calls.intervals === 2, 'a hidden board lost its timers after a task completion')
+
+  // Agents finish, but the background job still runs: the job keeps it awake.
+  setRunning([])
+  resetCalls()
+  renderBoard(false)
+  check(calls.intervals === 2, 'a live job did not keep a hidden board updating: ' + calls.intervals)
+  check(calls.watches === 3, 'a live job lost its roster watchers: ' + calls.watches)
+
+  // The job settles: this pass records the final state, then the board sleeps.
+  jobRows = {}
+  resetCalls()
+  renderBoard(false)
+  check(calls.intervals === 0, 'the final busy-to-idle transition still started timers: ' + calls.intervals)
+  // The short settle window ends: this is what puts the board to sleep.
+  runGateTimers()
+  resetCalls()
+  const asleep = renderBoard(false)
+  check(calls.intervals === 0, 'a sleeping hidden board still has periodic timers: ' + calls.intervals)
+  check(calls.costs === 0, 'a sleeping hidden board still polled costs: ' + calls.costs)
+  check(calls.refreshes === 0, 'a sleeping hidden board still refreshed projections: ' + calls.refreshes)
+  check(calls.watches === 0, 'a sleeping hidden board kept job roster watchers: ' + calls.watches)
+  check(calls.jobSubs === 0, 'a sleeping hidden board kept its jobs subscription: ' + calls.jobSubs)
+  check(calls.errorLoads === 0, 'a sleeping hidden board still backfilled errors: ' + calls.errorLoads)
+  check(asleep.texts.some(text => text === 'Hidden background task'),
+    'a sleeping hidden board lost its cached board')
+
+  // Work starts again in the hidden Session: the cheap running selector wakes
+  // it, then its full data layer and timers resume.
+  setRunning(['root', 'session-a'])
+  resetCalls()
+  renderBoard(false)
+  check(calls.intervals === 0, 'the wake pass started timers before the board was awake')
+  check(calls.watches === 0, 'the wake pass attached job watchers before the board was awake')
+  resetCalls()
+  const woke = renderBoard(false)
+  check(calls.intervals === 2, 'a woken hidden board did not start its timers: ' + calls.intervals)
+  check(calls.costs === 1, 'a woken hidden board did not read costs')
+  check(calls.watches === 3, 'a woken hidden board did not attach its job watchers: ' + calls.watches)
+  check(calls.jobSubs === 1, 'a woken hidden board did not subscribe to jobs')
+  check(woke.texts.some(text => text === 'Hidden background task'),
+    'a woken hidden board lost its cached tasks')
+
+  // Returning to the busy board keeps everything live.
+  resetCalls()
+  renderBoard(true)
+  check(calls.intervals === 2, 'returning to a working board lost its timers: ' + calls.intervals)
 
   flushCleanups()
+  persistRefs = false
   deferCleanups = false
   resetSlots()
 }

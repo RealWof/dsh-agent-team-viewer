@@ -17,10 +17,12 @@ All notable changes to this plugin are documented here. The format follows
 
 ### Changed
 
-- A board that is not on screen now pauses: switching to another Session, selecting another tab in
-  the right sidebar or collapsing the panel keeps the board's state and cached data without timers,
-  polling, job watchers, subscriptions or re-renders. Returning to the board resumes it immediately
-  and refreshes its live data; no state is reset.
+- A board that is not on screen pauses while its tree is idle: switching to another Session,
+  selecting another tab in the right sidebar or collapsing the panel keeps its state and cached
+  data without timers, polling or job watchers. While an agent is running or a background job is
+  live, the hidden board stays awake and keeps its timestamps, metrics and costs current; after the
+  work settles it sleeps and wakes automatically when work starts again. A visible board with no
+  ongoing work also stops its timers and cost polling. No state is reset.
 - Opening DSH no longer observes the tasks of every Session in the background. Only the board the
   user is actually looking at does work, and a board in another Session starts when that Session is
   selected with its board tab visible.

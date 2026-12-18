@@ -58,8 +58,15 @@
     const LEDGER_LIMIT = 400
     /** Re-render cadence for the ticking "running for" label, in milliseconds. */
     const TICK_MS = 15000
-    /** Session-list refresh cadence while the board is open, in milliseconds. */
+    /** Refresh cadence while an awake board has work to follow, in milliseconds. */
     const REFRESH_MS = 20000
+    /**
+     * How long a hidden board stays awake after its last running agent or live
+     * job settles. Timers and polling stop at once; this short window only
+     * lets trailing turn-end projections and cost updates land (and get their
+     * timeline stamps) before the board goes to sleep.
+     */
+    const WORK_SETTLE_MS = 3000
     /**
      * How long the task dialog waits for a never-opened agent's Chat target to
      * publish its final answer. The retained session opens its history in the
