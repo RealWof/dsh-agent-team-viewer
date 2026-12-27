@@ -36,7 +36,7 @@
       }
     }
 
-    /** Module-wide ledger: the watcher folds into it, the board reads it. */
+    /** Module-wide ledger: each visible board folds into it and reads it. */
     const LEDGER = { value: readLedger(), listeners: new Set() }
 
     /** Tell every mounted surface that the ledger moved. */
@@ -52,7 +52,7 @@
 
     /**
      * Fold the given task views into the shared ledger, stamping first-seen
-     * transitions. Called by the always-on watcher and by the board.
+     * transitions. Called by each visible board for its own tasks.
      *
      * Every task gets `f`, the first moment the board ever saw it, so the
      * columns can be ordered by when the work appeared rather than by id. A
@@ -113,15 +113,23 @@
 
     /**
      * Subscribe one component to the ledger.
-     * @returns the current ledger, re-read on every change.
+     *
+     * A hidden board does not subscribe and keeps the ledger it drew: one
+     * visible board's task transition must not re-render every background
+     * board. On return the effect re-reads the live ledger, and the listener
+     * continues from there.
+     * @param active - whether the calling board's data layer is awake; defaults to true.
+     * @returns the current ledger, re-read on every change while active.
      */
-    function useLedger() {
+    function useLedger(active = true) {
       const [value, setValue] = useState(() => LEDGER.value)
       useEffect(() => {
+        if (active !== true) return undefined
+        setValue(LEDGER.value)
         const listener = () => { setValue(LEDGER.value) }
         LEDGER.listeners.add(listener)
         return () => { LEDGER.listeners.delete(listener) }
-      }, [])
+      }, [active])
       return value
     }
 
@@ -759,16 +767,25 @@
 
     /**
      * Sum a token-usage projection into the counters the board shows.
+     * Input, output and the cached read/write tokens are disjoint counters, so
+     * the total is their sum; `cache` is the combined cached count the board
+     * displays as the third part.
      * @param usage - the tokenUsage projection value.
      * @returns normalized counters; zeros when the projection is missing.
      */
     function tokensOf(usage) {
+      const input = num(usage?.uncachedInputTokens)
+      const output = num(usage?.outputTokens)
+      const cacheRead = num(usage?.cacheReadTokens)
+      const cacheWrite = num(usage?.cacheWriteTokens)
+      const cache = cacheRead + cacheWrite
       return {
-        input: num(usage?.uncachedInputTokens),
-        output: num(usage?.outputTokens),
-        cacheRead: num(usage?.cacheReadTokens),
-        cacheWrite: num(usage?.cacheWriteTokens),
-        total: num(usage?.uncachedInputTokens) + num(usage?.outputTokens),
+        input,
+        output,
+        cacheRead,
+        cacheWrite,
+        cache,
+        total: input + output + cache,
       }
     }
 
@@ -1271,19 +1288,27 @@
     }
 
     /**
-     * Watch the job rosters of the given sessions while the board is mounted,
+     * Watch the job rosters of the given sessions while the board's data layer is awake,
      * and read them again on every change. Only the rosters are read: no
      * observation stream, no kill. Without the jobs service the board renders
      * exactly as before, because every call degrades to "nothing".
+     *
+     * A hidden board releases every roster watcher and its snapshot
+     * subscription: the jobs service opens a stream per watched session, so a
+     * board sitting in a background Session must hold none. The memoised
+     * roster stays as last drawn; on return the first snapshot read catches
+     * the board up immediately.
      * @param services - the injected face: `jobsSnapshot`, `watchJobs`, `subscribeJobs`.
      * @param sessionIds - the sessions to watch, already capped by the caller.
+     * @param active - whether the board's data layer is awake; defaults to true.
      * @returns `{ byAgent }`; `byAgent` holds only watched agents, and is empty
      *   when the jobs service is absent.
      */
-    function useAgentJobs(services, sessionIds) {
+    function useAgentJobs(services, sessionIds, active = true) {
       const [version, setVersion] = useState(0)
       const key = sessionIds.join(',')
       useEffect(() => {
+        if (active !== true) return undefined
         const stops = []
         for (const id of sessionIds) {
           try {
@@ -1334,7 +1359,7 @@
           }
         }
         // The key stands for the id list and stays stable across identical renders.
-      }, [key, services])
+      }, [key, services, active])
       return useMemo(() => {
         let snapshot
         try {
@@ -1365,12 +1390,17 @@
      * so the first check per settled agent is what covers failures that
      * happened before the board was opened.
      *
+     * A hidden board does not backfill and buffers live failures as ids only:
+     * receiving a push must not re-render a background board. On return the
+     * durable reader re-checks just those sessions, so the mark stays right
+     * without reopening the whole tree's history.
      * @param services - the injected face: `subscribeSessionErrors`, `loadSessionError`.
      * @param agents - the strip rows, including the Lead, in render order.
+     * @param active - whether the board's data layer is awake; defaults to true.
      * @returns a map from agent id to `{ message, code?, at }`; only agents
      *   that are not running appear in it.
      */
-    function useAgentErrors(services, agents) {
+    function useAgentErrors(services, agents, active = true) {
       const [errors, setErrors] = useState({})
       const checked = useRef(new Set())
       const mounted = useRef(true)
@@ -1379,11 +1409,17 @@
       agentsRef.current = agents
       const errorsRef = useRef(errors)
       errorsRef.current = errors
+      const activeRef = useRef(active !== false)
+      activeRef.current = active !== false
+      /** Sessions whose live failure arrived while the board was hidden. */
+      const missed = useRef(new Set())
       // A settled/running flip is the retry edge the mark follows.
       const agentKey = agents.map(agent => agent.id + ':' + (agent.running === true ? '1' : '0')).join(',')
 
       // The live push fires for every failed turn, including sessions whose
-      // card is not open and subagents the chat never activated.
+      // card is not open and subagents the chat never activated. The
+      // subscription stays mounted so a failure while hidden is not lost, but
+      // a hidden board records only the id and does not set state.
       useEffect(() => {
         let off
         try {
@@ -1392,6 +1428,10 @@
               if (mounted.current !== true) return
               if (event === null || typeof event !== 'object') return
               if (typeof event.sessionId !== 'string' || event.sessionId === '') return
+              if (activeRef.current !== true) {
+                missed.current.add(event.sessionId)
+                return
+              }
               const message = typeof event.message === 'string' ? event.message : ''
               const at = typeof event.at === 'number' && Number.isFinite(event.at) ? event.at : Date.now()
               setErrors(current => ({ ...current, [event.sessionId]: { message, at } }))
@@ -1429,38 +1469,80 @@
         mounted.current = true
         return () => {
           mounted.current = false
-          const active = controller.current
+          const pending = controller.current
           controller.current = undefined
           try {
-            if (active !== undefined && typeof active.abort === 'function') active.abort()
+            if (pending !== undefined && typeof pending.abort === 'function') pending.abort()
           } catch {
             // Aborting an already aborted check is harmless.
           }
         }
       }, [])
 
+      // A failure that arrived while hidden is read back from the durable last
+      // turn once the board returns; only those sessions are touched.
+      useEffect(() => {
+        if (active !== true || missed.current.size === 0) return undefined
+        const ids = [...missed.current]
+        missed.current.clear()
+        let live = true
+        let pending = controller.current
+        if (pending === undefined && typeof AbortController === 'function') {
+          pending = new AbortController()
+          controller.current = pending
+        }
+        const signal = pending?.signal
+        const run = async () => {
+          for (const id of ids) {
+            if (!live || mounted.current !== true || activeRef.current !== true || signal?.aborted === true) return
+            let value
+            try {
+              value = typeof services.loadSessionError === 'function'
+                ? await services.loadSessionError(id, signal)
+                : undefined
+            } catch {
+              value = undefined
+            }
+            if (!live || mounted.current !== true || activeRef.current !== true) return
+            setErrors(current => {
+              if (value === null || value === undefined) {
+                if (current[id] === undefined) return current
+                const next = { ...current }
+                delete next[id]
+                return next
+              }
+              return { ...current, [id]: value }
+            })
+          }
+        }
+        run()
+        return () => { live = false }
+      }, [active, services])
+
       // Backfill once per settled agent, low concurrency and bounded in count.
       // `checked` is marked before the read so re-renders cannot duplicate it.
+      // A hidden board performs no reads until it is visible again.
       useEffect(() => {
+        if (active !== true) return
         if (typeof services.loadSessionError !== 'function') return
-        let active = controller.current
-        if (active === undefined && typeof AbortController === 'function') {
-          active = new AbortController()
-          controller.current = active
+        let pending = controller.current
+        if (pending === undefined && typeof AbortController === 'function') {
+          pending = new AbortController()
+          controller.current = pending
         }
-        const signal = active?.signal
-        const pending = []
+        const signal = pending?.signal
+        const queue = []
         for (const agent of agentsRef.current) {
           if (checked.current.size >= SESSION_ERROR_CHECK_CAP) break
           if (agent.running === true) continue
           if (errorsRef.current[agent.id] !== undefined) continue
           if (checked.current.has(agent.id)) continue
           checked.current.add(agent.id)
-          pending.push(agent.id)
+          queue.push(agent.id)
         }
-        if (pending.length === 0) return
+        if (queue.length === 0) return
         const run = async () => {
-          for (const id of pending) {
+          for (const id of queue) {
             if (mounted.current !== true || signal?.aborted === true) return
             let value
             try {
@@ -1474,7 +1556,7 @@
           }
         }
         run()
-      }, [agentKey, services])
+      }, [active, agentKey, services])
 
       return useMemo(() => {
         const visible = {}
@@ -1515,13 +1597,15 @@
      * @param props - the slot's framework props (`useProjection`, `useSessions`,
      *   `useSessionStatus`, `sessionId`).
      * @param services - the injected face: `faceOf`, `refreshProjections`, `loadCosts`, `listState`, `subscribeList`.
+     * @param visible - whether the board is on screen. A hidden board still
+     *   stays awake while its tree has ongoing work (a running agent or a live
+     *   background job) so its timeline stamps, metrics and costs keep up; it
+     *   sleeps when idle and wakes again when work starts.
      * @returns the model the board renders.
      */
-    function useTeamModel(props, services) {
+    function useTeamModel(props, services, visible = true) {
       const { t } = props
-      // The card order, the agent order and the grouping all follow the view
-      // settings, so the model subscribes to the same browser-local store.
-      const [settings] = useViewSettings()
+      const visibleNow = visible !== false
       // The seat supplies these hooks for session-scoped slots. Fall back to
       // the injected session-list face when a host build does not, so the board
       // still renders instead of failing on an absent prop.
@@ -1530,17 +1614,68 @@
       // `useSessionStatus` is a global standard prop, so every slot gets it; the
       // fallback keeps an older host rendering with the list summary alone.
       const useStatusProp = typeof props.useSessionStatus === 'function' ? props.useSessionStatus : null
-      const own = useProjectionProp === null ? undefined : useProjectionProp(TEAM_PROJECTION)
+      // The tree's session ids, refreshed after every render. The tiny activity
+      // selector below reads only whether one of them is running: a hidden
+      // idle board thus re-renders when work starts or stops in its own tree,
+      // not for other Sessions or other status churn.
+      const trackedIds = useRef([])
+      const activitySelector = useCallback(value => {
+        if (value === null || value === undefined || typeof value.get !== 'function') return false
+        for (const id of trackedIds.current) {
+          if (value.get(id)?.running === true) return true
+        }
+        return false
+      }, [])
+      const treeRunning = useStatusProp === null ? false : useStatusProp(activitySelector) === true
+      // `awake` means the data layer is live: the board is visible, or its tree
+      // still has work. State (not a render-local constant) lets the job,
+      // ledger, error and polling effects see the wake/sleep transition.
+      const [awake, setAwake] = useState(visibleNow)
+      // The card order, the agent order and the grouping all follow the view
+      // settings, so the model subscribes to the same browser-local store.
+      const [settings] = useViewSettings(awake)
+      // While asleep, each selector returns the last snapshot it handed the
+      // component. The stores keep updating their own snapshots, but the
+      // background component sees an unchanged selection and does not
+      // re-render. Waking hands the hooks the live snapshot again without
+      // resetting any board state.
+      const heldProjection = useRef(undefined)
+      const projectionSelector = useCallback(value => {
+        if (awake === true) {
+          heldProjection.current = value
+          return value
+        }
+        return heldProjection.current
+      }, [awake])
+      const own = useProjectionProp === null ? undefined : useProjectionProp(TEAM_PROJECTION, projectionSelector)
       const [, setVersion] = useState(0)
+      const heldState = useRef(undefined)
+      const sessionsSelector = useCallback(snapshot => {
+        if (awake === true) {
+          heldState.current = snapshot
+          return snapshot
+        }
+        return heldState.current
+      }, [awake])
       const state = useSessionsProp === null
         ? services.listState()
-        : useSessionsProp(snapshot => snapshot)
-      const statuses = useStatusProp === null ? undefined : useStatusProp(value => value)
+        : useSessionsProp(sessionsSelector)
+      const heldStatuses = useRef(undefined)
+      const statusesSelector = useCallback(value => {
+        if (awake === true) {
+          heldStatuses.current = value
+          return value
+        }
+        return heldStatuses.current
+      }, [awake])
+      const statuses = useStatusProp === null ? undefined : useStatusProp(statusesSelector)
       useEffect(() => {
+        if (awake !== true) return undefined
         if (useSessionsProp !== null) return undefined
+        setVersion(value => value + 1)
         return services.subscribeList(() => { setVersion(value => value + 1) })
         // Both props and services are stable for the life of the mount.
-      }, [])
+      }, [awake, services])
 
       const resolved = useMemo(() => resolveTeam(state, props.sessionId, own), [state, props.sessionId, own])
       const team = resolved.team
@@ -1549,7 +1684,7 @@
       const tree = useMemo(() => collectAgents(state, rootId, statuses, limit), [state, rootId, statuses, limit])
       const agents = tree.agents
       const agentIds = tree.childIds
-      const ledger = useLedger()
+      const ledger = useLedger(awake)
       const [costs, setCosts] = useState({})
       const [now, setNow] = useState(() => Date.now())
       const [costState, setCostState] = useState('idle')
@@ -1574,7 +1709,10 @@
         setLimit(current => (current === value ? current : value))
       }, [services])
 
-      useEffect(() => { readLimit() }, [readLimit])
+      useEffect(() => {
+        if (awake !== true || limitKnown.current === true) return
+        readLimit()
+      }, [awake, readLimit])
 
       const tasks = useMemo(() => {
         const list = Array.isArray(team?.tasks) ? team.tasks : []
@@ -1582,13 +1720,9 @@
       }, [team])
 
       useEffect(() => {
+        if (awake !== true) return
         noteObservations(tasks)
-      }, [tasks])
-
-      useEffect(() => {
-        const timer = window.setInterval(() => { setNow(Date.now()) }, TICK_MS)
-        return () => { window.clearInterval(timer) }
-      }, [])
+      }, [awake, tasks])
 
       /** The Lead session as an agent-shaped row, so owner lookups cover it too. */
       const lead = useMemo(() => {
@@ -1650,9 +1784,10 @@
           return String(left.name).localeCompare(String(right.name))
         })
       }, [agents, lead])
+      trackedIds.current = stripAgents.map(agent => agent.id)
 
       /** The failed-last-turn marks of the strip, per mount and by agent id. */
-      const agentErrors = useAgentErrors(services, stripAgents)
+      const agentErrors = useAgentErrors(services, stripAgents, awake)
 
       /**
        * The sessions whose job rosters the board watches. The strip lists the
@@ -1670,23 +1805,67 @@
       }, [stripAgents])
 
       /** The attributed jobs of every watched agent; read-only and optional. */
-      const jobs = useAgentJobs(services, jobsIds)
+      const jobs = useAgentJobs(services, jobsIds, awake)
+
+      // A live job keeps the tree busy after its launching agent's turn ended:
+      // the background time and elapsed counters keep moving until it settles.
+      const jobsLive = useMemo(() => {
+        for (const id of Object.keys(jobs.byAgent)) {
+          const rows = jobs.byAgent[id]
+          if (!Array.isArray(rows)) continue
+          for (const row of rows) {
+            if (row !== null && typeof row === 'object' && JOB_LIVE[row.status] === true) return true
+          }
+        }
+        return false
+      }, [jobs.byAgent])
+      const hasWork = stripAgents.some(agent => agent.running === true) || jobsLive
+      // A hidden board wakes when its own tree starts running. Once no agent
+      // runs and no job is live its timers and polling stop at once, while a
+      // short settle window keeps the data layer live for trailing turn-end
+      // projections and cost updates before the board actually sleeps. A
+      // visible board is always awake, but its timers/polls still need work.
+      const shouldAwake = visibleNow || hasWork || (awake !== true && treeRunning === true)
+      useEffect(() => {
+        if (shouldAwake) {
+          if (awake !== true) setAwake(true)
+          return undefined
+        }
+        if (awake !== true) return undefined
+        if (typeof window.setTimeout !== 'function') {
+          setAwake(false)
+          return undefined
+        }
+        const timer = window.setTimeout(() => { setAwake(false) }, WORK_SETTLE_MS)
+        return () => { window.clearTimeout(timer) }
+      }, [awake, shouldAwake])
+
+      useEffect(() => {
+        if (awake !== true || hasWork !== true) return undefined
+        setNow(Date.now())
+        const timer = window.setInterval(() => { setNow(Date.now()) }, TICK_MS)
+        return () => { window.clearInterval(timer) }
+      }, [awake, hasWork])
 
       // Settled JobViews are dropped with their owner session, so the roster
       // alone cannot total the lifetime background time: fold each roster
       // change into the browser store. Live jobs are already counted up to
       // this moment, so the ticking clock does not need this effect.
       useEffect(() => {
+        if (awake !== true) return
         noteBackground(jobs.byAgent, Date.now())
-      }, [jobs.byAgent])
+      }, [awake, jobs.byAgent])
 
       /** The same rows, grouped by the status the task columns use. */
       const agentColumns = useMemo(() => {
-        const groups = AGENT_COLUMNS.map(column => ({ ...column, agents: [] }))
+        const order = settings.idleAgentsFirst === true
+          ? AGENT_COLUMNS
+          : AGENT_COLUMNS_PREVIOUS.map(key => AGENT_COLUMNS.find(column => column.key === key))
+        const groups = order.map(column => ({ ...column, agents: [] }))
         for (const agent of stripAgents) {
           const key = agent.running ? 'active' : agent.completed ? 'done' : 'idle'
-          const group = groups.find(candidate => candidate.key === key) ?? groups[groups.length - 1]
-          group.agents.push(agent)
+          const group = groups.find(candidate => candidate.key === key)
+          if (group !== undefined) group.agents.push(agent)
         }
         // The Lead is pinned on top of its own column, without a group head.
         // The rest follow the role/custom grouping when a switch is on; with
@@ -1746,7 +1925,7 @@
         let durationKnown = false
         let backgroundMs
         let backgroundKnown = false
-        let tokens = 0
+        let tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cache: 0, total: 0 }
         let tokensKnown = false
         let hours = 0
         let hoursKnown = false
@@ -1763,7 +1942,14 @@
           }
           if (stats.hasTokens) {
             tokensKnown = true
-            tokens += stats.tokens.total
+            tokens = {
+              input: tokens.input + stats.tokens.input,
+              output: tokens.output + stats.tokens.output,
+              cacheRead: tokens.cacheRead + stats.tokens.cacheRead,
+              cacheWrite: tokens.cacheWrite + stats.tokens.cacheWrite,
+              cache: tokens.cache + stats.tokens.cache,
+              total: tokens.total + stats.tokens.total,
+            }
           }
           if (stats.hours !== undefined) {
             hoursKnown = true
@@ -1837,10 +2023,16 @@
       }, [costIds.join(','), agentIds.join(','), rootId, props.sessionId, services, readLimit])
 
       useEffect(() => {
+        if (awake !== true) return undefined
         pull(false)
+        return undefined
+      }, [awake, hasWork, pull])
+
+      useEffect(() => {
+        if (awake !== true || hasWork !== true) return undefined
         const timer = window.setInterval(() => { pull(false) }, REFRESH_MS)
         return () => { window.clearInterval(timer) }
-      }, [pull])
+      }, [awake, hasWork, pull])
 
       const refresh = useCallback(() => {
         setNow(Date.now())

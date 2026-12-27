@@ -10,6 +10,11 @@
 
     /** Client locale namespace holding every visible string. */
     const NS = 'agent-team-viewer'
+    /**
+     * The bundle's package name: the key of its `plugins.bundle.config` slot,
+     * where the plug-in manager renders this plugin's settings on its page.
+     */
+    const PACKAGE_NAME = 'dsh-agent-team-viewer'
     /** Tab-type identity: the tab-type registration id and the body slot key. */
     const TAB_ID = 'dsh-agent-team-viewer'
     /** Page kind the header button opens. A page kind carries no resource patterns. */
@@ -53,8 +58,15 @@
     const LEDGER_LIMIT = 400
     /** Re-render cadence for the ticking "running for" label, in milliseconds. */
     const TICK_MS = 15000
-    /** Session-list refresh cadence while the board is open, in milliseconds. */
+    /** Refresh cadence while an awake board has work to follow, in milliseconds. */
     const REFRESH_MS = 20000
+    /**
+     * How long a hidden board stays awake after its last running agent or live
+     * job settles. Timers and polling stop at once; this short window only
+     * lets trailing turn-end projections and cost updates land (and get their
+     * timeline stamps) before the board goes to sleep.
+     */
+    const WORK_SETTLE_MS = 3000
     /**
      * How long the task dialog waits for a never-opened agent's Chat target to
      * publish its final answer. The retained session opens its history in the
@@ -64,6 +76,15 @@
      * the dialog.
      */
     const REPORT_WAIT_MS = 2000
+    /** Chat row kind carrying one Assistant step; its text blocks are the report. */
+    const CHAT_ASSISTANT_KIND = 'assistant-step'
+    /** Chat row kind carrying one Tool call lifecycle; completion calls live here. */
+    const CHAT_TOOL_KIND = 'tool-call'
+    /**
+     * The Team task action whose call closes a task. The Turn that call belongs
+     * to is the Turn whose closing answer is that task's report.
+     */
+    const TASK_COMPLETE_ACTION = 'complete'
     /**
      * How many settled agents one board mount may check for a failed last turn.
      * Each check opens the session's durable event window cheaply, but a huge
@@ -111,15 +132,18 @@
     ]
 
     /**
-     * The agents broken down by the same statuses the task board uses: running,
-     * completed, and never run. Each group renders like a task column.
+     * The agents broken down by the same statuses the task board uses: never
+     * run, running, and completed. Idle leads by default so the agents that
+     * need attention sit near the top; each group renders like a task column.
      * @type {ReadonlyArray<{ key: string, activity: string, state: string, labelKey: string }>}
      */
     const AGENT_COLUMNS = [
+      { key: 'idle', activity: 'inactive', state: 'idle', labelKey: 'colAgentIdle' },
       { key: 'active', activity: 'running', state: 'ongoing', labelKey: 'colActive' },
       { key: 'done', activity: 'completed', state: 'done', labelKey: 'colDone' },
-      { key: 'idle', activity: 'inactive', state: 'idle', labelKey: 'colAgentIdle' },
     ]
+    /** The previous column order, restored by turning `idleAgentsFirst` off. */
+    const AGENT_COLUMNS_PREVIOUS = ['active', 'done', 'idle']
 
     /** Task status -> the product's state name, keyed like the Team task list. */
     const STATUS_STATES = { pending: 'idle', in_progress: 'ongoing', completed: 'done' }
@@ -146,4 +170,4 @@
     const STATS_STATUSES = { in_progress: true, completed: true }
 
     /** Cost namespace of the optional cost-meter plugin, if the profile has it. */
-    const COST_REMOTE = 'remote.costMeter'
+    const COST_REMOTE = 'remote:costMeter'

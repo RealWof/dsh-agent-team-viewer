@@ -3,7 +3,7 @@
 <p align="center">Read-only Agent Team board for DeepSeek Harness</p>
 
 <p align="center">
-  <a href="https://github.com/RealWof/dsh-agent-team-viewer/releases/latest"><img src="https://img.shields.io/badge/version-0.2.0-4176E6?style=flat-square" alt="version"></a>
+  <a href="https://github.com/RealWof/dsh-agent-team-viewer/releases/latest"><img src="https://img.shields.io/badge/version-0.2.1-4176E6?style=flat-square" alt="version"></a>
   <a href="https://github.com/RealWof/dsh-agent-team-viewer/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/RealWof/dsh-agent-team-viewer/ci.yml?branch=main&amp;label=CI&amp;style=flat-square" alt="CI"></a>
   <a href="https://www.npmjs.com/package/dsh-agent-team-viewer"><img src="https://img.shields.io/npm/v/dsh-agent-team-viewer?style=flat-square" alt="npm"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT license"></a>
@@ -74,10 +74,11 @@ the settings document and an edit applies on the next board refresh.
   <img src="docs/screenshots/task-dialog.png" width="640" alt="Task dialog with description, timeline, agent block, dependencies and write scopes" />
 </p>
 
-- **Agent groups.** The Lead and its subagent tree, grouped by the same statuses the columns use — in
-  progress, done, idle — including agents that own no task. The Lead always opens its own group,
-  so the main session never hides behind its workers. A row shows the tasks it owns, its run
-  duration, tokens, agent-hours and API-equivalent cost.
+- **Agent groups.** The Lead and its subagent tree, grouped by the same statuses the columns use — idle,
+  in progress, done — including agents that own no task. The Lead always opens its own group,
+  so the main session never hides behind its workers. **Idle agents first** is on by default; turn it
+  off in the view settings to restore the previous in progress, done, idle order. A row shows the tasks
+  it owns, its run duration, tokens, agent-hours and API-equivalent cost.
 
 <p align="center">
   <img src="docs/screenshots/panel-light.png" width="640" alt="Agent groups and their metrics in a narrow right panel" />
@@ -157,7 +158,7 @@ eight languages, and this README exists in English, Chinese and Russian.
 
 ## Compatibility
 
-- `engines.dsh`: `>=0.2.1-rc.5 <0.3.0`.
+- `engines.dsh`: `^0.4.0-rc.1`.
 - Uses only client packages shipped with DSH: `@deepseek-ai/dsh-client-ui-conversation`,
   `@deepseek-ai/dsh-client-ui-sidebar-right`, `@deepseek-ai/dsh-client-ui-session` and
   `@deepseek-ai/dsh-client-locale`.

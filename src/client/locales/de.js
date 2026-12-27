@@ -159,5 +159,7 @@
       setShowModelNameHint: 'Behält die Modell-ID in der Modellzeile des Agenten.',
       setShowModelEffort: 'Denkaufwand anzeigen',
       setShowModelEffortHint: 'Behält die Denkstufe in der Modellzeile des Agenten.',
+      setIdleAgentsFirst: 'Inaktive Agenten zuerst',
+      setIdleAgentsFirstHint: 'Setzt Agenten ohne Aktivität in die erste Spalte; ausschalten, um wieder auf In Arbeit → Fertig → Inaktiv zu wechseln.',
       agentModeHint: 'Fortsetzbare Agenten behalten ihre Sitzung für Folgenachrichten; Einmal-Agenten enden mit der Aufgabe; externe Agenten laufen außerhalb dieses Boards.',
     }

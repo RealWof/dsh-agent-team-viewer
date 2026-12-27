@@ -3,7 +3,7 @@
 <p align="center">DeepSeek Harness 的 Agent Team 看板只读查看器</p>
 
 <p align="center">
-  <a href="https://github.com/RealWof/dsh-agent-team-viewer/releases/latest"><img src="https://img.shields.io/badge/version-0.2.0-4176E6?style=flat-square" alt="version"></a>
+  <a href="https://github.com/RealWof/dsh-agent-team-viewer/releases/latest"><img src="https://img.shields.io/badge/version-0.2.1-4176E6?style=flat-square" alt="version"></a>
   <a href="https://github.com/RealWof/dsh-agent-team-viewer/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/RealWof/dsh-agent-team-viewer/ci.yml?branch=main&amp;label=CI&amp;style=flat-square" alt="CI"></a>
   <a href="https://www.npmjs.com/package/dsh-agent-team-viewer"><img src="https://img.shields.io/npm/v/dsh-agent-team-viewer?style=flat-square" alt="npm"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT license"></a>
@@ -56,7 +56,7 @@ Subagents 菜单本身就会绘制团队任务看板，而改写任务的唯一�
   <img src="docs/screenshots/task-dialog-zh.png" width="640" alt="任务对话框：描述、时间线、代理信息块、依赖与写入范围" />
 </p>
 
-- **代理分组**。Lead 及其子代理树，按与任务列相同的状态分组——进行中、已完成、空闲——不持有任务的代理也会列出。Lead 始终排在自己分组的第一行，主会话不会被它的执行者挡住。每一行显示它持有的任务数、运行时长、Token、Agent 小时和 API 等值费用。
+- **代理分组**。Lead 及其子代理树，按与任务列相同的状态分组——空闲、进行中、已完成——不持有任务的代理也会列出。Lead 始终排在自己分组的第一行，主会话不会被它的执行者挡住。默认启用“空闲代理优先”；可在视图设置中关闭，恢复为原来的“进行中、已完成、空闲”顺序。每一行显示它持有的任务数、运行时长、Token、Agent 小时和 API 等值费用。
 
 <p align="center">
   <img src="docs/screenshots/panel-zh.png" width="640" alt="窄侧栏中的代理分组及其指标" />
@@ -117,7 +117,7 @@ Subagents 菜单本身就会绘制团队任务看板，而改写任务的唯一�
 
 ## 兼容性
 
-- `engines.dsh`：`>=0.2.1-rc.5 <0.3.0`。
+- `engines.dsh`：`^0.4.0-rc.1`。
 - 只依赖 DSH 自带的客户端包：`@deepseek-ai/dsh-client-ui-conversation`、`@deepseek-ai/dsh-client-ui-sidebar-right`、`@deepseek-ai/dsh-client-ui-session` 和 `@deepseek-ai/dsh-client-locale`。
 - 不依赖 Agent Team 界面包：直接读取 `agentTeam` 投影。
 - [`dsh-cost-meter`](https://github.com/Han-1413141/dsh-cost-meter) 为可选依赖；未安装时除金额外一切照常。

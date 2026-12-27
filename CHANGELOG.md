@@ -4,6 +4,46 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-27
+
+### Added
+
+- Agents without activity now lead the **Agents** section: the status columns default to idle, in
+  progress, done, and the **Idle agents first** view setting restores the previous in progress, done,
+  idle order when turned off.
+- The **Agent Team Viewer** view settings (grouping, sorting, motion, zoom and the agent model
+  line) now also appear on the plugin's own page in **Plugins**, between its description and its
+  rows, beside the existing **Agent Team Viewer** page in DSH Settings.
+
+### Changed
+
+- Compatibility with DSH 0.4: the declared range is now `engines.dsh` `^0.4.0-rc.1`,
+  task write-scope links use absolute paths and carry the selected execution host, and workspace checks
+  and optional cost and settings remotes follow the 0.4 location-object and associated-service APIs.
+- A board that is not on screen pauses while its tree is idle: switching to another Session,
+  selecting another tab in the right sidebar or collapsing the panel keeps its state and cached
+  data without timers, polling or job watchers. While an agent is running or a background job is
+  live, the hidden board stays awake and keeps its timestamps, metrics and costs current; after the
+  work settles it sleeps and wakes automatically when work starts again. A visible board with no
+  ongoing work also stops its timers and cost polling. No state is reset.
+- Opening DSH no longer observes the tasks of every Session in the background. Only the board the
+  user is actually looking at does work, and a board in another Session starts when that Session is
+  selected with its board tab visible.
+
+### Fixed
+
+- Token counts of agent rows, their dialogs and the tree total now include cached tokens (cache reads
+  and writes), not only input and output. The hover tooltip breaks the displayed sum into input,
+  output and cache.
+- The task dialog's **Report** tab shows the message the owning agent wrote for that task. An agent
+  holding several tasks no longer shows its newest chat message on every one of them: the completion
+  call names the task and belongs to one Turn, so that Turn's closing answer is the report. Two tasks
+  completed in one Turn share that answer, and a completion with no written message reports empty
+  instead of another task's answer.
+- The task dialog's **Report** tab reads the owning agent's chat again: its temporary session reference
+  now retains the `conversation` facet, so the chat history is assembled instead of every task
+  reporting that no answer exists.
+
 ## [0.2.0] - 2026-11-21
 
 ### Added

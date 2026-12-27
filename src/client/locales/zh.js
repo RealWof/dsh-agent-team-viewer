@@ -159,5 +159,7 @@
       setShowModelNameHint: '在代理模型行中保留模型 ID。',
       setShowModelEffort: '显示推理等级',
       setShowModelEffortHint: '在代理模型行中保留推理等级。',
+      setIdleAgentsFirst: '空闲代理优先',
+      setIdleAgentsFirstHint: '将没有活动的代理放在第一列；关闭后恢复为“进行中 → 已完成 → 空闲”。',
       agentModeHint: '可续代理会保留会话以便后续消息；一次性代理在任务完成后结束；外部代理在此看板之外运行。',
     }

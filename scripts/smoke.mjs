@@ -148,6 +148,8 @@ let actionRegistration
 let titleSeat
 let settingsSection
 let settingsRegistration
+let bundleConfigSection
+let bundleConfigRegistration
 let settingsIcon
 let settingsIconRegistration
 let reg
@@ -155,9 +157,9 @@ let reg
 const listState = {
   ids: ['root', 'session-a', 'session-b'],
   byId: {
-    root: { id: 'root', running: true, updatedAt: 0 },
-    'session-a': { id: 'session-a', parentId: 'root', running: true, updatedAt: 0 },
-    'session-b': { id: 'session-b', parentId: 'root', running: false, updatedAt: 0 },
+    root: { id: 'root', running: true, updatedAt: 0, cwd: '/work/repo' },
+    'session-a': { id: 'session-a', parentId: 'root', running: true, updatedAt: 0, cwd: '/work/repo' },
+    'session-b': { id: 'session-b', parentId: 'root', running: false, updatedAt: 0, cwd: '/work/repo' },
   },
   phase: 'ready',
   projectionsBySession: {
@@ -234,6 +236,10 @@ const ctx = {
         settingsSection = component
         settingsRegistration = options
       }
+      if (options.name === 'plugins.bundle.config') {
+        bundleConfigSection = component
+        bundleConfigRegistration = options
+      }
       if (options.name === 'settings.section.icon') {
         settingsIcon = component
         settingsIconRegistration = options
@@ -300,7 +306,6 @@ check(titleSeat?.key === 'dsh-agent-team-viewer', 'the live tab-title seat was n
 check(actionRegistration !== undefined, 'the header action was not registered')
 check(actionRegistration?.order === 8, 'the header action must sit left of Subagents (order 10)')
 check(injected.includes('sidebarRight,sidebarRightTabs'), 'the sidebar services were not injected')
-check(injected.includes('sessions'), 'the sessions service was not injected')
 check(settingsRegistration !== undefined, 'the Settings section was not registered')
 check(settingsRegistration?.id === 'agent-team-viewer', 'the Settings section id is wrong')
 check(settingsRegistration?.order === 80, 'the Settings section is not in the expected order')
@@ -310,6 +315,13 @@ check(settingsRegistration?.label?.() === 'Agent Team Viewer',
 check(settingsRegistration?.label?.('ru') === 'Agent Team Viewer',
   'the Settings nav item follows the language instead of the literal plugin name')
 check(settingsRegistration?.locale === 'agent-team-viewer', 'the Settings section lost its locale namespace')
+check(bundleConfigRegistration !== undefined, 'the plugin page config was not registered')
+check(bundleConfigRegistration?.key === 'dsh-agent-team-viewer',
+  'the plugin page config is not keyed by the bundle package name')
+check(bundleConfigRegistration?.locale === 'agent-team-viewer',
+  'the plugin page config lost its locale namespace')
+check(bundleConfigSection === settingsSection,
+  'the plugin page does not reuse the same view settings page')
 check(settingsIconRegistration?.name === 'settings.section.icon', 'the Settings nav icon was not registered')
 check(settingsIconRegistration?.id === settingsRegistration?.id,
   'the Settings nav icon id does not match the section id')
@@ -447,40 +459,59 @@ check(typeof boardServices.subscribeSessionErrors(() => {}) === 'function',
   'the live error subscription is not a no-op without a Remote')
 
 /* The local-path checker: folders use `list`, files use `stat`, and a file
-   miss falls back to `list` because an API may not classify a directory. */
+   miss falls back to `list` because an API may not classify a directory. The
+   0.4 Workspace Files API takes a location object with an absolute path and
+   optional execution host, so relative task scopes resolve against the
+   Session's working directory first. */
 const pathCalls = []
 const fakeWorkspaceFiles = {
-  stat: async (sessionId, path) => {
-    pathCalls.push(['stat', sessionId, path])
-    if (path === 'gone.js' || path === 'plainfolder' || path === 'listerr') {
+  stat: async (sessionId, location) => {
+    pathCalls.push(['stat', sessionId, location])
+    const p = location?.path
+    if (typeof location !== 'object' || location === null || typeof p !== 'string') {
+      return { ok: false, error: { code: 'gateway/bad-request' } }
+    }
+    if (p.endsWith('/gone.js') || p.endsWith('/plainfolder') || p.endsWith('/listerr')) {
       return { ok: false, error: { code: 'workspace-file/not-found' } }
     }
-    if (path === 'dir') {
+    if (p.endsWith('/dir')) {
       return { ok: false, error: { code: 'workspace-file/not-regular-file', details: { kind: 'directory' } } }
     }
-    if (path === 'weird') return { ok: false, error: { code: 'gateway/bad-request' } }
-    return { ok: true, value: { absolutePath: path } }
+    if (p.endsWith('/weird')) return { ok: false, error: { code: 'gateway/bad-request' } }
+    return { ok: true, value: { absolutePath: p } }
   },
-  list: async (sessionId, path) => {
-    pathCalls.push(['list', sessionId, path])
-    if (path === 'nodir' || path === 'gone.js') return { ok: false, error: { code: 'workspace-file/not-found' } }
-    if (path === 'listerr') return { ok: false, error: { code: 'gateway/bad-request' } }
+  list: async (sessionId, location) => {
+    pathCalls.push(['list', sessionId, location])
+    const p = location?.path
+    if (typeof location !== 'object' || location === null || typeof p !== 'string') {
+      return { ok: false, error: { code: 'gateway/bad-request' } }
+    }
+    if (p.endsWith('/nodir') || p.endsWith('/gone.js')) return { ok: false, error: { code: 'workspace-file/not-found' } }
+    if (p.endsWith('/listerr')) return { ok: false, error: { code: 'gateway/bad-request' } }
     return { ok: true, value: { entries: [], truncated: false } }
   },
 }
+const locationPath = call => call?.[2]?.path
+const locationHost = call => call?.[2]?.hostId
+const sessionsService = {
+  list: { getSnapshot: () => listState, subscribe: () => () => {} },
+  binding: () => undefined,
+}
 ctxGet = name => {
-  if (name === 'remote.workspaceFiles') return fakeWorkspaceFiles
   if (name === 'remote') return { workspaceFiles: fakeWorkspaceFiles }
+  if (name === 'remote:workspaceFiles') return fakeWorkspaceFiles
+  if (name === 'sessions') return sessionsService
   return undefined
 }
 check(typeof boardServices?.checkLocalPath === 'function', 'the board has no local-path checker')
 check(await boardServices.checkLocalPath('root', 'src\\client\\', undefined) === true,
   'an existing folder is not reported as present')
-check(pathCalls[0]?.[0] === 'list' && pathCalls[0]?.[1] === 'root' && pathCalls[0]?.[2] === 'src/client',
+check(pathCalls[0]?.[0] === 'list' && pathCalls[0]?.[1] === 'root'
+  && locationPath(pathCalls[0]) === '/work/repo/src/client' && locationHost(pathCalls[0]) === undefined,
   'a folder path did not delegate to the workspace list, got: ' + JSON.stringify(pathCalls[0]))
 check(await boardServices.checkLocalPath('root', 'src\\client\\10-settings.js', undefined) === true,
   'an existing file is not reported as present')
-check(pathCalls[1]?.[0] === 'stat' && pathCalls[1]?.[2] === 'src/client/10-settings.js',
+check(pathCalls[1]?.[0] === 'stat' && locationPath(pathCalls[1]) === '/work/repo/src/client/10-settings.js',
   'a file path did not delegate to stat with a normalized path: ' + JSON.stringify(pathCalls[1]))
 check(await boardServices.checkLocalPath('root', 'gone.js', undefined) === false,
   'a not-found answer is not reported as missing')
@@ -493,9 +524,9 @@ check(await boardServices.checkLocalPath('root', 'weird', undefined) === undefin
 check(await boardServices.checkLocalPath('root', 'plainfolder', undefined) === true,
   'a folder a file stat calls not-found is not confirmed through list')
 check(pathCalls[pathCalls.length - 2]?.[0] === 'stat'
-  && pathCalls[pathCalls.length - 2]?.[2] === 'plainfolder'
+  && locationPath(pathCalls[pathCalls.length - 2]) === '/work/repo/plainfolder'
   && pathCalls[pathCalls.length - 1]?.[0] === 'list'
-  && pathCalls[pathCalls.length - 1]?.[2] === 'plainfolder',
+  && locationPath(pathCalls[pathCalls.length - 1]) === '/work/repo/plainfolder',
 'a stat miss did not fall back to the workspace list for the same path: '
   + JSON.stringify(pathCalls.slice(-2)))
 check(await boardServices.checkLocalPath('root', 'listerr', undefined) === undefined,
@@ -503,8 +534,71 @@ check(await boardServices.checkLocalPath('root', 'listerr', undefined) === undef
 check(await boardServices.checkLocalPath('root', 'src/unity-integration/Assets/Plugins/CUE4Parse/', undefined) === true,
   'a nested folder scope with a trailing slash is not reported as present')
 check(pathCalls[pathCalls.length - 1]?.[0] === 'list'
-  && pathCalls[pathCalls.length - 1]?.[2] === 'src/unity-integration/Assets/Plugins/CUE4Parse',
+  && locationPath(pathCalls[pathCalls.length - 1]) === '/work/repo/src/unity-integration/Assets/Plugins/CUE4Parse',
 'a folder scope did not delegate to the workspace list: ' + JSON.stringify(pathCalls[pathCalls.length - 1]))
+check(await boardServices.checkLocalPath('session-no-cwd', 'file.js', undefined) === undefined,
+  'a relative path without a working directory produced a verdict')
+
+// An open Session binding supplies its working directory and execution host.
+const remoteSession = {
+  projections: {
+    faceOf: key => ({
+      getSnapshot: () => (key === 'workingDirectoryHost' ? { id: 'dev-01', cwd: '/srv/app' } : undefined),
+    }),
+  },
+  workingDirectory: () => '/srv/app',
+}
+const windowsSession = {
+  projections: {
+    faceOf: key => ({ getSnapshot: () => (key === 'workingDirectoryHost' ? null : undefined) }),
+  },
+  workingDirectory: () => 'C:\\repo',
+}
+ctxGet = name => {
+  if (name === 'remote') return { workspaceFiles: fakeWorkspaceFiles }
+  if (name === 'sessions') {
+    return {
+      list: sessionsService.list,
+      binding: id => (id === 'session-r'
+        ? { session: remoteSession }
+        : (id === 'session-w' ? { session: windowsSession } : undefined)),
+    }
+  }
+  return undefined
+}
+check(await boardServices.checkLocalPath('session-r', 'sub/file.ts', undefined) === true,
+  'a remote-host relative file path is not checked')
+check(locationPath(pathCalls[pathCalls.length - 1]) === '/srv/app/sub/file.ts'
+  && locationHost(pathCalls[pathCalls.length - 1]) === 'dev-01',
+'a remote-host file location lost its host or absolute path: ' + JSON.stringify(pathCalls[pathCalls.length - 1]))
+check(await boardServices.checkLocalPath('session-w', 'src\\a.ts', undefined) === true,
+  'a Windows relative file path is not checked')
+check(locationPath(pathCalls[pathCalls.length - 1]) === 'C:/repo/src/a.ts'
+  && locationHost(pathCalls[pathCalls.length - 1]) === undefined,
+'a Windows path did not join the working directory: ' + JSON.stringify(pathCalls[pathCalls.length - 1]))
+
+// The optional remote namespaces are read through the remote service property
+// (and the associated colon key when that property is absent).
+const costRemote = {
+  getSessionCost: async () => ({ ok: true, value: { own: { cost: 1.5, apiCost: 0.5 }, found: true } }),
+}
+const settingsRemote = {
+  describe: async () => ({
+    ok: true,
+    value: { namespaces: [{ ns: 'agent-team-viewer', value: { agentsLimit: 5 } }] },
+  }),
+}
+ctxGet = name => (name === 'remote' ? { costMeter: costRemote, settings: settingsRemote } : undefined)
+const costs = await boardServices.loadCosts(['session-a'])
+check(costs?.['session-a']?.equivalentUsd === 1.5 && costs?.['session-a']?.realUsd === 0.5,
+  'the cost remote is not read from the remote service property')
+check(await boardServices.pluginLimit() === 5, 'the settings remote is not read from the remote service property')
+ctxGet = name => (name === 'remote:costMeter'
+  ? costRemote
+  : (name === 'remote:settings' ? settingsRemote : undefined))
+check((await boardServices.loadCosts(['session-a']))?.['session-a']?.equivalentUsd === 1.5,
+  'the cost remote does not fall back to its associated colon key')
+check(await boardServices.pluginLimit() === 5, 'the settings remote does not fall back to its associated colon key')
 ctxGet = () => undefined
 check(await boardServices.checkLocalPath('root', 'src/client', undefined) === undefined,
   'the checker reports a verdict without the workspace-files Remote')
@@ -614,8 +708,8 @@ const props = {
     subscribeJobs: listener => fakeJobs.subscribe(listener),
     openAgent: (agentId, target) => { opened.push([agentId, target]) },
     openFileLink: (sessionId, path) => { openedFiles.push([sessionId, path]) },
-    loadAgentReport: async (agentId) => {
-      reportCalls.push(agentId)
+    loadAgentReport: async (agentId, taskId) => {
+      reportCalls.push([agentId, taskId])
       return agentId === 'session-a' ? 'Final answer from builder.' : undefined
     },
     agentLabel: (key, fallback) => fallback,
@@ -730,6 +824,16 @@ const agentStats = within(rowOf('session-a'), node => node.props?.className === 
 check(agentStats.length >= 3, 'the agent metric line is nearly empty: ' + agentStats.length)
 check(strip.joined.includes('unitMin') || strip.joined.includes('unitSec'), 'the agent row shows no duration')
 check(strip.joined.includes('$1.23'), 'the agent row shows no API cost')
+const tokenStat = agentStats.find(node => typeof node.props?.title === 'string'
+  && node.props.title.startsWith('metricTokens'))
+check(tokenStat !== undefined, 'the agent row has no token figure')
+const tokenStatTitle = String(tokenStat?.props?.title ?? '')
+check(tokenStatTitle.includes('tokensIn') && tokenStatTitle.includes('41K')
+  && tokenStatTitle.includes('tokensOut') && tokenStatTitle.includes('9.5K')
+  && tokenStatTitle.includes('tokensCache') && tokenStatTitle.includes('124K'),
+'the agent token tooltip does not break down input, output and cache: ' + tokenStatTitle)
+check(surface(rowOf('session-a')).joined.includes('175K'),
+  'the agent token value does not include the cached tokens: ' + surface(rowOf('session-a')).joined)
 const costStat = within(rowOf('session-a'), node => typeof node.props?.title === 'string'
   && node.props.title.startsWith('metricCostApiSpend'))[0]
 check(costStat !== undefined, 'the agent cost figure has no API-spend tooltip')
@@ -807,7 +911,7 @@ const totalsNode = strip.nodes.find(node => node.props?.['data-agent-team-viewer
 check(totalsNode !== undefined, 'the agents section has no totals row')
 const totals = totalsNode === undefined ? { joined: '', texts: [] } : surface(totalsNode)
 check(totals.joined.includes('$1.23'), 'the totals row does not sum the agent cost')
-check(totals.joined.includes('51K'), 'the totals row does not sum the agent tokens, got: ' + totals.joined)
+check(totals.joined.includes('175K'), 'the totals row does not sum every agent token, got: ' + totals.joined)
 check(totals.joined.includes('unitHour'), 'the totals row does not sum the agent hours')
 check(totals.joined.includes('unitSec'), 'the totals row does not sum the run time')
 check(totals.joined.includes('agentsTotal'), 'the totals row has no label')
@@ -818,6 +922,13 @@ check(totalsChips[0]?.props?.title === 'metricDuration', 'the totals row does no
 check(totalsChips[1]?.props?.title === 'metricBackground', 'the totals row does not show the background time next to the run time')
 const totalsCostTitle = String(totalsChips[totalsChips.length - 1]?.props?.title)
 check(totalsCostTitle.startsWith('metricCostApiSpend'), 'the totals row does not end with the cost')
+const totalsTokenChip = totalsChips.find(chip => typeof chip.props?.title === 'string'
+  && chip.props.title.startsWith('metricTokens'))
+const totalsTokenTitle = String(totalsTokenChip?.props?.title ?? '')
+check(totalsTokenTitle.includes('tokensIn') && totalsTokenTitle.includes('41K')
+  && totalsTokenTitle.includes('tokensOut') && totalsTokenTitle.includes('9.5K')
+  && totalsTokenTitle.includes('tokensCache') && totalsTokenTitle.includes('124K'),
+'the totals token tooltip does not break down input, output and cache: ' + totalsTokenTitle)
 check(totalsCostTitle.includes('metricCostEquivalent') && totalsCostTitle.includes('$0')
   && totalsCostTitle.includes('$1.23') && totalsCostTitle.includes('costPlanNote'),
 'the totals cost tooltip does not carry both figures: ' + totalsCostTitle)
@@ -863,6 +974,9 @@ check(artifact.includes('var(--dsw-elevation-prominent'), 'the dialog does not u
 /* The agents are broken down by status, like the task columns. */
 const groups = strip.nodes.filter(node => node.props?.['data-agent-column'] !== undefined)
 check(groups.length === 3, 'expected three agent status groups, got ' + groups.length)
+check(groups.map(node => node.props['data-agent-column']).join(',') === 'idle,active,done',
+  'the default agent column order is not idle, active, done: '
+    + groups.map(node => node.props['data-agent-column']).join(','))
 const groupOf = key => groups.find(node => node.props['data-agent-column'] === key)
 const rowsIn = key => (groupOf(key) === undefined
   ? -1
@@ -1187,7 +1301,8 @@ check(descriptionTab?.props?.role === 'tab' && descriptionTab.props['aria-select
 check(reportTab?.props?.['aria-selected'] === 'false', 'the Report tab does not start unselected')
 reportTab?.props?.onClick?.()
 for (let flush = 0; flush < 4; flush += 1) await new Promise(resolve => setTimeout(resolve, 0))
-check(reportCalls.includes('session-a'), 'opening an owned task did not request its report')
+check(reportCalls.some(call => call[0] === 'session-a' && call[1] === 'task-1'),
+  'opening an owned task did not request the report for that task')
 resetHooks()
 const reportTree = tabBody(props)
 const reportView = surface(reportTree)
@@ -1264,6 +1379,15 @@ check(withAgent.texts.includes('agentTasksHeading'), 'the agent dialog has no ta
 check(withAgent.texts.includes('Wire the board'), 'the agent dialog does not list the task it owns')
 check(withAgent.nodes.some(node => node.props?.className === 'tk-metrics'), 'the agent dialog has no metric grid')
 check(withAgent.texts.includes('metricTokens') && withAgent.texts.includes('metricCostEquivalent'), 'the agent dialog lost its metrics')
+const dialogTokenMetric = withAgent.nodes.find(node => node.props?.className === 'tk-metric'
+  && typeof node.props?.title === 'string' && node.props.title.startsWith('metricTokens'))
+check(dialogTokenMetric !== undefined, 'the agent dialog token tile has no breakdown tooltip')
+const dialogTokenTitle = String(dialogTokenMetric?.props?.title ?? '')
+check(dialogTokenTitle.includes('tokensIn') && dialogTokenTitle.includes('tokensOut')
+  && dialogTokenTitle.includes('tokensCache') && dialogTokenTitle.includes('124K'),
+'the agent dialog token tooltip does not break down every part: ' + dialogTokenTitle)
+check(surface(dialogTokenMetric).joined.includes('175K'),
+  'the agent dialog token value does not include the cached tokens: ' + surface(dialogTokenMetric).joined)
 check(withAgent.joined.includes('metricCostApiSpend') && withAgent.joined.includes('$0')
   && withAgent.joined.includes('$1.23'),
 'the agent cost sub-line does not show both the real API spend and the equivalent')
@@ -1824,6 +1948,31 @@ const boardFromFreshBundle = (state = listState, sessionId = props.sessionId) =>
   return surface(tabBody({ ...props, sessionId, useSessions: selector => selector(state) }))
 }
 
+/* --- Agent status order: idle leads by default, the setting restores --- */
+
+const agentColumnOrder = rendered => rendered.nodes
+  .filter(node => node.props?.['data-agent-column'] !== undefined)
+  .map(node => node.props['data-agent-column']).join(',')
+const orderSettingsBefore = storage.get(SETTINGS_STORAGE_KEY)
+storage.delete(SETTINGS_STORAGE_KEY)
+const defaultOrderBoard = boardFromFreshBundle()
+check(agentColumnOrder(defaultOrderBoard) === 'idle,active,done',
+  'the default agent column order is not idle, active, done: ' + agentColumnOrder(defaultOrderBoard))
+resetSlots()
+const orderSettings = surface(settingsSection({ t: key => key }))
+const idleFirstSwitch = orderSettings.nodes.find(node => node.props?.type === 'checkbox'
+  && node.props?.['aria-label'] === 'setIdleAgentsFirst')
+check(idleFirstSwitch?.props?.checked === true, 'the idle-first switch does not default to on')
+check(orderSettings.texts.includes('setIdleAgentsFirstHint'), 'the idle-first switch has no hint')
+idleFirstSwitch?.props?.onChange?.({ target: { checked: false } })
+check(JSON.parse(storage.get(SETTINGS_STORAGE_KEY)).idleAgentsFirst === false,
+  'the idle-first switch did not persist')
+const legacyOrderBoard = boardFromFreshBundle()
+check(agentColumnOrder(legacyOrderBoard) === 'active,done,idle',
+  'turning off idle-first did not restore the previous agent column order: ' + agentColumnOrder(legacyOrderBoard))
+if (orderSettingsBefore === undefined) storage.delete(SETTINGS_STORAGE_KEY)
+else storage.set(SETTINGS_STORAGE_KEY, orderSettingsBefore)
+
 /* --- The fold state is scoped to one board ----------------------------- */
 
 const twoRootsState = (() => {
@@ -2310,6 +2459,16 @@ check(scaleRanges.some(node => node.props?.['aria-label'] === 'setScale'),
 check(scaleRanges.some(node => node.props?.['aria-label'] === 'setDialogScale'),
   'the Settings page has no dialog scale slider')
 
+// The plugin's own page in Plugins renders the same page through its bundle
+// config slot, with the `view` prop the plug-in manager supplies.
+resetSlots()
+const bundleConfigView = surface(bundleConfigSection({ t: key => key, view: 'page' }))
+check(bundleConfigView.nodes.some(node => node.props?.className === 'tk-set'
+  && node.props?.['data-view-settings'] === 'true'),
+'the plugin page config is not the view settings page')
+check(bundleConfigView.nodes.filter(node => node.props?.className === 'tk-set-row').length === 14,
+  'the plugin page config lost the view settings rows')
+
 // The Settings nav row draws the board's own kanban mark, at the size the
 // settings shell passes into the icon slot.
 const settingsGlyph = surface(settingsIcon === undefined ? null : settingsIcon({ size: 16, active: true }))
@@ -2321,7 +2480,7 @@ check(settingsGlyph.nodes.some(node => node.props?.d === 'M8 7v9'),
 /* The page is a calm row list: muted group headings, one row per preference
    with its control at the right, and no boxed inspector cards. */
 const settingsRows = settingsView.nodes.filter(node => node.props?.className === 'tk-set-row')
-check(settingsRows.length === 13, 'the Settings page is not a row list, got ' + settingsRows.length + ' rows')
+check(settingsRows.length === 14, 'the Settings page is not a row list, got ' + settingsRows.length + ' rows')
 const settingsRowTitles = settingsRows.map(node => {
   const copy = within(node, child => child.props?.className === 'tk-set-copy')[0]
   return within(copy, child => child.props?.className === 'tk-set-title')[0]?.props?.children
@@ -2330,7 +2489,8 @@ check(settingsRowTitles.includes('setAutoRoleGroups') && settingsRowTitles.inclu
   && settingsRowTitles.includes('setTaskCustomGroups') && settingsRowTitles.includes('setSorting')
   && settingsRowTitles.includes('setAnimateCards') && settingsRowTitles.includes('setAnimationDuration')
   && settingsRowTitles.includes('setAnimateText')
-  && settingsRowTitles.includes('setScale') && settingsRowTitles.includes('setShowAgentModel')
+  && settingsRowTitles.includes('setScale') && settingsRowTitles.includes('setIdleAgentsFirst')
+  && settingsRowTitles.includes('setShowAgentModel')
   && settingsRowTitles.includes('setShowModelName') && settingsRowTitles.includes('setShowModelEffort'),
 'the settings rows lost a title: ' + settingsRowTitles.join(', '))
 check(settingsRows.every(node => within(node, child => child.props?.className === 'tk-set-control').length === 1),
@@ -2355,8 +2515,8 @@ for (const [head, label] of [[agentGroupHead, 'agent'], [taskGroupHead, 'task']]
 }
 check(!settingsView.nodes.some(node => node.props?.className === 'tk-sec'),
   'the Settings page still wraps its sections in inspector boxes')
-check(settingsView.nodes.filter(node => node.props?.className === 'tk-set-switch').length === 9,
-  'the Settings page does not render its nine booleans as switches')
+check(settingsView.nodes.filter(node => node.props?.className === 'tk-set-switch').length === 10,
+  'the Settings page does not render its ten booleans as switches')
 check(settingsView.nodes.filter(node => node.props?.className === 'tk-set-switch-input')
   .every(node => node.props?.type === 'checkbox'),
 'the settings switch no longer wraps a real checkbox')
@@ -2396,8 +2556,8 @@ const changedTokensState = JSON.parse(JSON.stringify(listState))
 changedTokensState.projectionsBySession['session-a'].values.tokenUsage.outputTokens = 7777
 resetSlots()
 const changedTokensBoard = surface(tabBody({ ...props, useSessions: selector => selector(changedTokensState) }))
-check(animatedKeys(animatedBoard).includes('51K'), 'the totals token value is not an animated metric')
-check(!animatedKeys(changedTokensBoard).includes('51K'),
+check(animatedKeys(animatedBoard).includes('175K'), 'the totals token value is not an animated metric')
+check(!animatedKeys(changedTokensBoard).includes('175K'),
   'the totals token value did not change with the session tokens')
 check(animatedKeys(changedTokensBoard).join('|') !== animatedKeys(animatedBoard).join('|'),
   'a changed metric value kept the old animation key')
@@ -2407,7 +2567,7 @@ resetSlots()
 const stillBoard = surface(tabBody(props))
 check(!stillBoard.nodes.some(node => node.props?.className === 'tk-text-anim'),
   'the change animation still runs after switching it off')
-check(stillBoard.joined.includes('51K'), 'the metric values disappeared with the animation off')
+check(stillBoard.joined.includes('175K'), 'the metric values disappeared with the animation off')
 const offSettings = surface(settingsSection({ t: key => key }))
 check(animatedSwitchOf(offSettings)?.props?.checked === false,
   'the change-animation switch does not reflect the stored preference')
@@ -2515,21 +2675,23 @@ check(clampedRoot?.props?.style?.zoom === 0.8,
 resetSlots()
 const clampedSettings = surface(settingsSection({ t: key => key }))
 const settingBoxes = clampedSettings.nodes.filter(node => node.props?.type === 'checkbox')
-check(settingBoxes.length === 9, 'the Settings page lost a checkbox')
+check(settingBoxes.length === 10, 'the Settings page lost a checkbox')
 check(settingBoxes[0]?.props?.checked === true && settingBoxes[1]?.props?.checked === true
   && settingBoxes[2]?.props?.checked === false && settingBoxes[3]?.props?.checked === false,
 'the Settings page does not render the sanitized booleans')
 check(settingBoxes[4]?.props?.checked === true && settingBoxes[4]?.props?.['aria-label'] === 'setAnimateText',
   'the change-animation switch is missing or does not default to on')
-check(settingBoxes[5]?.props?.checked === false && settingBoxes[5]?.props?.['aria-label'] === 'setShowAgentModel',
+check(settingBoxes[5]?.props?.checked === true && settingBoxes[5]?.props?.['aria-label'] === 'setIdleAgentsFirst',
+  'the idle-first switch is missing or does not default to on')
+check(settingBoxes[6]?.props?.checked === false && settingBoxes[6]?.props?.['aria-label'] === 'setShowAgentModel',
   'the agent-model switch is missing or does not default to off')
-check(settingBoxes[6]?.props?.checked === false && settingBoxes[6]?.props?.['aria-label'] === 'setShowModelProvider',
+check(settingBoxes[7]?.props?.checked === false && settingBoxes[7]?.props?.['aria-label'] === 'setShowModelProvider',
   'the provider switch is missing or does not default to off')
-check(settingBoxes[7]?.props?.checked === true && settingBoxes[7]?.props?.['aria-label'] === 'setShowModelName',
+check(settingBoxes[8]?.props?.checked === true && settingBoxes[8]?.props?.['aria-label'] === 'setShowModelName',
   'the model-name switch is missing or does not default to on')
-check(settingBoxes[8]?.props?.checked === true && settingBoxes[8]?.props?.['aria-label'] === 'setShowModelEffort',
+check(settingBoxes[9]?.props?.checked === true && settingBoxes[9]?.props?.['aria-label'] === 'setShowModelEffort',
   'the effort switch is missing or does not default to on')
-check(settingBoxes.slice(6).every(box => box?.props?.disabled === true),
+check(settingBoxes.slice(7).every(box => box?.props?.disabled === true),
   'a model-line part switch is enabled while the agent model line is off')
 const settingTextareas = clampedSettings.nodes.filter(node => node.props?.className === 'tk-set-text')
 const settingTextarea = settingTextareas[0]
@@ -2774,6 +2936,20 @@ reportState.projectionsBySession.root.values.agentTeam.tasks.push({
   ownerName: 'reporter',
   writeScopeWarnings: [],
 })
+// A second task for the same agent: each task keeps its own Report.
+reportState.projectionsBySession.root.values.agentTeam.tasks.push({
+  id: 'task-report-2',
+  revision: 1,
+  subject: 'Second report task',
+  description: '',
+  status: 'completed',
+  blockedBy: [],
+  writeScopes: [],
+  ready: true,
+  ownerId: 'session-report',
+  ownerName: 'reporter',
+  writeScopeWarnings: [],
+})
 
 /** Mount the board, open one task, and leave the task dialog on its Report tab. */
 const openTaskReport = (taskId, loadAgentReport) => {
@@ -2832,6 +3008,27 @@ check(surface(emptyReportPanel).texts.includes('reportEmptyNote'),
   'the empty Report state has no explanation')
 check(surface(emptyReportPanel).texts.includes('agentOpen'),
   'the empty Report state has no open-chat fallback')
+
+// Two tasks of one agent: each Report tab reads its own task, never the
+// agent's newest message. A task-blind reader receives no task id and answers
+// with the latest message, which is exactly the regression this covers.
+const taskAwareReport = async (_agentId, taskId) => (typeof taskId === 'string'
+  ? 'Own report for ' + taskId
+  : 'Latest agent message.')
+const ownReportTextOf = async (taskId) => {
+  const mounted = openTaskReport(taskId, taskAwareReport)
+  for (let flush = 0; flush < 6; flush += 1) await new Promise(resolve => setTimeout(resolve, 0))
+  resetHooks()
+  const view = surface(tabBody(mounted.props))
+  const panel = view.nodes.find(node => node.props?.['data-tabpanel'] === 'report')
+  return panel === undefined ? '' : surface(panel).joined
+}
+const firstOwnReport = await ownReportTextOf('task-report')
+check(firstOwnReport.includes('Own report for task-report'),
+  'the first task did not show its own report: ' + firstOwnReport.slice(0, 200))
+const secondOwnReport = await ownReportTextOf('task-report-2')
+check(secondOwnReport.includes('Own report for task-report-2'),
+  'the second task of the same agent did not show its own report: ' + secondOwnReport.slice(0, 200))
 
 /* --- Safe Markdown in the description and the report ------------------- */
 
@@ -3190,7 +3387,7 @@ check(emptyScopesParts.kids.every(child => child?.props?.className !== 'tk-list'
 
 /* --- loadAgentReport waits for the chat snapshot ----------------------- */
 
-const heldState = { releaseCount: 0, chatClosed: 0 }
+const heldState = { releaseCount: 0, chatClosed: 0, retains: [] }
 let chatRows = []
 let publishChat
 const heldChat = {
@@ -3201,11 +3398,14 @@ const heldChat = {
   },
 }
 const heldSessions = {
-  retain: () => ({
-    binding: { sessionId: 'session-a' },
-    ready: Promise.resolve(),
-    release: () => { heldState.releaseCount += 1 },
-  }),
+  retain: (target, options) => {
+    heldState.retains.push({ target, options })
+    return {
+      binding: { sessionId: 'session-a' },
+      ready: Promise.resolve(),
+      release: () => { heldState.releaseCount += 1 },
+    }
+  },
   subagentAddress: () => ({ childSessionId: 'session-a', parentSessionId: 'root', mode: 'continuable' }),
 }
 const previousGet = ctx.get
@@ -3228,6 +3428,8 @@ publishChat()
 const heldAnswer = await heldReport
 check(heldAnswer === 'Held final answer.',
   'the report reader did not return the answer that filled the snapshot: ' + String(heldAnswer))
+check(heldState.retains[0]?.options?.facets?.conversation === true,
+  'the report reader did not retain the conversation facet, so its Chat target cannot assemble')
 check(heldState.releaseCount === 1, 'the report reader did not release its retained reference')
 check(heldState.chatClosed === 1, 'the report reader did not unsubscribe from the chat target')
 
@@ -3304,6 +3506,86 @@ check(await boardServices.loadAgentReport('session-a') === undefined,
   'a missing sessions service rejected')
 check(await boardServices.loadAgentReport('') === undefined, 'an empty owner id rejected')
 
+/* --- Per-task reports: the completion Turn picks the answer ------------- */
+
+// One agent, several tasks: the completion call names the task and belongs to
+// one Turn, so that Turn's closing answer is that task's report. A task with
+// no text in its Turn reports nothing instead of the agent's newest message;
+// only a task whose completion left the bounded history page falls back.
+const perTaskState = { releaseCount: 0 }
+const perTaskAnswer = (anchorSeq, turn, text) => ({
+  kind: 'assistant-step',
+  anchorSeq,
+  data: { turn, blocks: [{ kind: 'reasoning', text: 'plan' }, { kind: 'text', text }] },
+})
+const perTaskCall = (anchorSeq, turn, raw) => ({
+  kind: 'tool-call',
+  anchorSeq,
+  location: { kind: 'step', turn: { turn }, step: { step: 1 } },
+  data: { root: { kind: 'tool-result', name: 'team_task_update', call: { name: 'team_task_update', argsRaw: raw } } },
+})
+// A completion whose result has not landed yet: the running call keeps its
+// own Turn and arguments, so it resolves without the Location fallback.
+const perTaskRunningCall = (anchorSeq, turn, raw) => ({
+  kind: 'tool-call',
+  anchorSeq,
+  data: { root: { phase: 'start', name: 'team_task_update', turn, argsRaw: raw } },
+})
+const completionArgs = (taskId, action = 'complete') => JSON.stringify({
+  task_id: taskId,
+  expected_revision: 1,
+  action,
+})
+const perTaskRows = [
+  perTaskAnswer(10, 1, 'Working on one.'),
+  perTaskCall(20, 1, completionArgs('task-1')),
+  perTaskAnswer(30, 1, 'Report for task one.'),
+  perTaskAnswer(40, 2, 'Working on two and three.'),
+  perTaskCall(50, 2, completionArgs('task-2')),
+  perTaskCall(55, 2, completionArgs('task-3')),
+  perTaskAnswer(60, 2, 'Report for tasks two and three.'),
+  perTaskCall(70, 3, completionArgs('task-4')),
+  perTaskCall(80, 4, completionArgs('task-5', 'edit')),
+  perTaskCall(85, 4, '{not valid json'),
+  perTaskAnswer(90, 4, 'Latest unrelated answer.'),
+  perTaskRunningCall(100, 5, completionArgs('task-6')),
+  perTaskAnswer(110, 5, 'Report for task six.'),
+  perTaskAnswer(120, 6, 'Newest message after six.'),
+]
+const perTaskChat = { getSnapshot: () => ({ nodes: { values: () => perTaskRows } }) }
+ctx.get = name => {
+  if (name === 'sessions') {
+    return {
+      retain: () => ({
+        binding: { sessionId: 'session-a' },
+        ready: Promise.resolve(),
+        release: () => { perTaskState.releaseCount += 1 },
+      }),
+      subagentAddress: () => ({ childSessionId: 'session-a', parentSessionId: 'root', mode: 'continuable' }),
+    }
+  }
+  if (name === 'uiConversation') return { binding: () => ({ target: () => perTaskChat }) }
+  return undefined
+}
+check(await boardServices.loadAgentReport('session-a', 'task-1') === 'Report for task one.',
+  'task-1 did not report the closing answer of the Turn that completed it')
+check(await boardServices.loadAgentReport('session-a', 'task-2') === 'Report for tasks two and three.',
+  'task-2 did not report its own Turn answer')
+check(await boardServices.loadAgentReport('session-a', 'task-3') === 'Report for tasks two and three.',
+  'two tasks completed in one Turn must share that Turn answer')
+check(await boardServices.loadAgentReport('session-a', 'task-4') === undefined,
+  'a completed task whose Turn wrote nothing fell back to another task answer')
+check(await boardServices.loadAgentReport('session-a', 'task-5') === 'Newest message after six.',
+  'an edit call was mistaken for a completion')
+check(await boardServices.loadAgentReport('session-a', 'task-missing') === 'Newest message after six.',
+  'a task whose completion left the window lost the latest-answer fallback')
+check(await boardServices.loadAgentReport('session-a', 'task-6') === 'Report for task six.',
+  'a completion whose tool result has not landed did not resolve its Turn')
+check(await boardServices.loadAgentReport('session-a') === 'Newest message after six.',
+  'a reader asked without a task id must keep returning the latest answer')
+check(perTaskState.releaseCount === 8,
+  'the per-task report reads leaked retained references: ' + perTaskState.releaseCount)
+
 /* --- Write scopes: real file addresses and the folder heuristic -------- */
 
 const navigation = { tabs: [], resources: [] }
@@ -3312,9 +3594,9 @@ ctx.get = name => (name === 'sidebarRight'
     openTab: kind => { navigation.tabs.push(kind) },
     openResource: address => { navigation.resources.push(address) },
   }
-  : undefined)
+  : (name === 'sessions' ? sessionsService : undefined))
 boardServices.openFileLink('root', 'src/client')
-check(navigation.resources[0] === 'dsh-resource://file/session/root/src/client',
+check(navigation.resources[0] === 'dsh-resource://file/session/root//work/repo/src/client',
   'a file write scope did not become a file resource: ' + String(navigation.resources[0]))
 boardServices.openFileLink('root', 'C:\\work\\file name.ts')
 check(navigation.resources[1] === 'dsh-resource://file/session/root/C:/work/file%20name.ts',
@@ -3327,6 +3609,23 @@ boardServices.openFileLink('root', '')
 boardServices.openFileLink('', 'src/client')
 check(navigation.tabs.length === 2 && navigation.resources.length === 2,
   'an empty scope or session id was treated as a link')
+ctx.get = name => (name === 'sidebarRight'
+  ? {
+    openTab: kind => { navigation.tabs.push(kind) },
+    openResource: address => { navigation.resources.push(address) },
+  }
+  : (name === 'sessions'
+    ? {
+      list: sessionsService.list,
+      binding: id => (id === 'session-r' ? { session: remoteSession } : undefined),
+    }
+    : undefined))
+boardServices.openFileLink('session-r', 'README.md')
+check(navigation.resources[2] === 'dsh-resource://file/session/session-r//srv/app/README.md?host=dev-01',
+  'a remote-host file scope lost its absolute path or host: ' + String(navigation.resources[2]))
+boardServices.openFileLink('session-unknown', 'README.md')
+check(navigation.tabs[2] === 'files',
+  'a file scope without a known working directory did not fall back to the Files page')
 ctx.get = previousGet
 
 /* --- Agent cards: a failed last turn marks the row -------------------- */
@@ -3434,6 +3733,214 @@ flushCleanups()
 persistRefs = false
 deferCleanups = false
 resetSlots()
+
+/* --- Boards sleep when idle, wake on work and keep hidden work current -- */
+
+{
+  const calls = {
+    intervals: 0, costs: 0, refreshes: 0, watches: 0, jobSubs: 0, errorLoads: 0, errorSubs: 0,
+  }
+  const resetCalls = () => {
+    calls.intervals = 0
+    calls.costs = 0
+    calls.refreshes = 0
+    calls.watches = 0
+    calls.jobSubs = 0
+    calls.errorLoads = 0
+  }
+  // A fresh bundle copy owns the window it was loaded with, so give it a spy
+  // for the two interval functions instead of patching the shared stub.
+  let gateCaptured
+  let nextGateTimer = 1
+  const gateTimers = new Map()
+  const gateWindow = {
+    ...globalThis.window,
+    __ModuleLoader__: { load: definition => { gateCaptured = definition } },
+    setInterval: () => { calls.intervals += 1; return calls.intervals },
+    clearInterval: () => {},
+    setTimeout: (callback) => {
+      const id = nextGateTimer
+      nextGateTimer += 1
+      gateTimers.set(id, callback)
+      return id
+    },
+    clearTimeout: (id) => { gateTimers.delete(id) },
+  }
+  const runGateTimers = () => {
+    const callbacks = [...gateTimers.values()]
+    gateTimers.clear()
+    for (const callback of callbacks) callback()
+  }
+  new Function('window', artifact)(gateWindow)
+  const gatePlugin = gateCaptured.factory((name) => {
+    if (name === 'react') return React
+    throw new Error('unexpected require: ' + name)
+  })
+  gatePlugin.apply(ctx)
+  const gateTabBody = tabBody
+  check(calls.intervals === 0, 'plugin apply started an interval before any board was visible')
+
+  const gateState = JSON.parse(JSON.stringify(listState))
+  gateState.projectionsBySession.root.values.agentTeam.tasks.push({
+    id: 'task-gate-hidden', revision: 1, subject: 'Hidden background task', description: '',
+    status: 'in_progress', blockedBy: [], writeScopes: [], ready: true, writeScopeWarnings: [],
+    ownerId: 'session-a', ownerName: 'builder',
+  })
+  let gateTeam = gateState.projectionsBySession.root.values.agentTeam
+  const updateGateTask = status => {
+    gateTeam = {
+      ...gateTeam,
+      tasks: gateTeam.tasks.map(task => task.id === 'task-gate-hidden' ? { ...task, status } : task),
+    }
+    gateState.projectionsBySession = {
+      ...gateState.projectionsBySession,
+      root: {
+        ...gateState.projectionsBySession.root,
+        values: { ...gateState.projectionsBySession.root.values, agentTeam: gateTeam },
+      },
+    }
+  }
+  const gateProjection = (key, selector) => {
+    const value = key === 'agentTeam' ? gateTeam : undefined
+    return typeof selector === 'function' ? selector(value) : value
+  }
+  const statusMap = new Map()
+  const setRunning = ids => {
+    const running = new Set(ids)
+    for (const id of ['root', 'session-a', 'session-b']) statusMap.set(id, { running: running.has(id) })
+  }
+  setRunning([])
+  let jobRows = {}
+  const gateServices = {
+    ...props.services,
+    pluginLimit: async () => -1,
+    refreshProjections: () => { calls.refreshes += 1 },
+    loadCosts: async () => {
+      calls.costs += 1
+      return { 'session-a': { equivalentUsd: 1, realUsd: 0, found: true } }
+    },
+    jobsSnapshot: () => ({ rows: jobRows, observed: {} }),
+    watchJobs: () => { calls.watches += 1; return () => {} },
+    subscribeJobs: () => { calls.jobSubs += 1; return () => {} },
+    loadSessionError: async () => { calls.errorLoads += 1; return undefined },
+    subscribeSessionErrors: () => { calls.errorSubs += 1; return () => {} },
+  }
+  const renderBoard = visible => {
+    resetHooks()
+    return surface(gateTabBody({
+      t: key => key,
+      sessionId: 'session-a',
+      useTabInfo: () => ({ tab: { visible } }),
+      useProjection: gateProjection,
+      useSessions: selector => selector(gateState),
+      useSessionStatus: selector => selector(statusMap),
+      services: gateServices,
+    }))
+  }
+
+  resetSlots()
+  persistRefs = true
+  deferCleanups = true
+  resetHooks()
+
+  // Visible but idle: the board draws once and loads its costs once, then
+  // starts no periodic timer or poll.
+  resetCalls()
+  const idleVisible = renderBoard(true)
+  for (let flush = 0; flush < 4; flush += 1) await new Promise(resolve => setTimeout(resolve, 0))
+  check(idleVisible.texts.some(text => text === 'Wire the board'),
+    'the visible idle board did not draw its tasks')
+  check(calls.intervals === 0, 'a visible idle board started periodic timers: ' + calls.intervals)
+  check(calls.costs === 1, 'a visible idle board did not load costs exactly once: ' + calls.costs)
+  check(calls.refreshes > 0, 'a visible idle board did not refresh its unseen projections')
+  check(calls.watches === 3, 'a visible idle board did not watch its agent rosters: ' + calls.watches)
+  check(calls.jobSubs === 1, 'a visible idle board did not subscribe to the jobs snapshot')
+  check(calls.errorLoads > 0, 'a visible idle board did not backfill its settled agent errors')
+
+  // Work starts in the visible board.
+  setRunning(['root', 'session-a'])
+  jobRows = {
+    'session-a': [{
+      id: 'gate-job-1', kind: 'bash', label: 'gate job', owner: 'session-a', status: 'running',
+      startedAt: Date.now() - 60_000, output: { total: 0, earliest: 0 },
+    }],
+  }
+  resetCalls()
+  renderBoard(true)
+  check(calls.intervals === 2, 'a working board did not start its tick and refresh timers: ' + calls.intervals)
+  check(calls.costs === 1, 'a working board did not refresh its costs')
+
+  // The user switches to another Session: work keeps the hidden board live.
+  resetCalls()
+  renderBoard(false)
+  check(calls.intervals === 2, 'a hidden board with running agents stopped its timers: ' + calls.intervals)
+  check(calls.costs === 1, 'a hidden board with running agents stopped reading costs')
+  check(calls.watches === 3, 'a hidden busy board dropped its job watchers: ' + calls.watches)
+  check(calls.jobSubs === 1, 'a hidden busy board dropped its jobs subscription')
+
+  // A task completing while hidden still gets its ledger stamp and the board
+  // keeps following the still-running work.
+  updateGateTask('completed')
+  resetCalls()
+  const hiddenCompletion = renderBoard(false)
+  const hiddenLedger = JSON.parse(storage.get('dsh.agent-team-viewer.observed.v1') ?? '{}')
+  check(typeof hiddenLedger['task-gate-hidden']?.c === 'number',
+    'a task completed while its board was hidden lost its completion stamp')
+  check(hiddenCompletion.texts.some(text => text === 'Hidden background task'),
+    'a hidden busy board did not keep its completed task in the rendered board')
+  check(calls.intervals === 2, 'a hidden board lost its timers after a task completion')
+
+  // Agents finish, but the background job still runs: the job keeps it awake.
+  setRunning([])
+  resetCalls()
+  renderBoard(false)
+  check(calls.intervals === 2, 'a live job did not keep a hidden board updating: ' + calls.intervals)
+  check(calls.watches === 3, 'a live job lost its roster watchers: ' + calls.watches)
+
+  // The job settles: this pass records the final state, then the board sleeps.
+  jobRows = {}
+  resetCalls()
+  renderBoard(false)
+  check(calls.intervals === 0, 'the final busy-to-idle transition still started timers: ' + calls.intervals)
+  // The short settle window ends: this is what puts the board to sleep.
+  runGateTimers()
+  resetCalls()
+  const asleep = renderBoard(false)
+  check(calls.intervals === 0, 'a sleeping hidden board still has periodic timers: ' + calls.intervals)
+  check(calls.costs === 0, 'a sleeping hidden board still polled costs: ' + calls.costs)
+  check(calls.refreshes === 0, 'a sleeping hidden board still refreshed projections: ' + calls.refreshes)
+  check(calls.watches === 0, 'a sleeping hidden board kept job roster watchers: ' + calls.watches)
+  check(calls.jobSubs === 0, 'a sleeping hidden board kept its jobs subscription: ' + calls.jobSubs)
+  check(calls.errorLoads === 0, 'a sleeping hidden board still backfilled errors: ' + calls.errorLoads)
+  check(asleep.texts.some(text => text === 'Hidden background task'),
+    'a sleeping hidden board lost its cached board')
+
+  // Work starts again in the hidden Session: the cheap running selector wakes
+  // it, then its full data layer and timers resume.
+  setRunning(['root', 'session-a'])
+  resetCalls()
+  renderBoard(false)
+  check(calls.intervals === 0, 'the wake pass started timers before the board was awake')
+  check(calls.watches === 0, 'the wake pass attached job watchers before the board was awake')
+  resetCalls()
+  const woke = renderBoard(false)
+  check(calls.intervals === 2, 'a woken hidden board did not start its timers: ' + calls.intervals)
+  check(calls.costs === 1, 'a woken hidden board did not read costs')
+  check(calls.watches === 3, 'a woken hidden board did not attach its job watchers: ' + calls.watches)
+  check(calls.jobSubs === 1, 'a woken hidden board did not subscribe to jobs')
+  check(woke.texts.some(text => text === 'Hidden background task'),
+    'a woken hidden board lost its cached tasks')
+
+  // Returning to the busy board keeps everything live.
+  resetCalls()
+  renderBoard(true)
+  check(calls.intervals === 2, 'returning to a working board lost its timers: ' + calls.intervals)
+
+  flushCleanups()
+  persistRefs = false
+  deferCleanups = false
+  resetSlots()
+}
 
 /* --- Report ----------------------------------------------------------- */
 

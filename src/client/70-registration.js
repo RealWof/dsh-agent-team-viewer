@@ -100,7 +100,7 @@
         const loadCosts = async (sessionIds) => {
           let service
           try {
-            service = ctx.get(COST_REMOTE)
+            service = ctx.get('remote')?.costMeter ?? ctx.get(COST_REMOTE)
           } catch {
             service = undefined
           }
@@ -140,7 +140,7 @@
         const pluginLimit = async () => {
           try {
             const remote = ctx.get('remote')
-            const settings = remote?.settings ?? ctx.get('remote.settings')
+            const settings = remote?.settings ?? ctx.get('remote:settings')
             if (settings === null || settings === undefined || typeof settings.describe !== 'function') return undefined
             const answer = await settings.describe()
             if (answer === null || typeof answer !== 'object' || answer.ok !== true) return undefined
@@ -232,13 +232,16 @@
         /**
          * The file resource address the workspace file provider parses. The
          * shipped builder exports no client helper, so the format is spelled
-         * here: `dsh-resource://file/session/<sessionId>/<path>`, every id and
-         * path segment component-encoded, `:` literal for a Windows drive.
+         * here: `dsh-resource://file/session/<sessionId>/<path>[?host=<hostId>]`,
+         * every id and path segment component-encoded, `:` literal for a
+         * Windows drive. The 0.4 provider expects the path to be absolute and
+         * carries a non-local execution host in the `host` query parameter.
          * @param sessionId - the session whose workspace root resolves the path.
-         * @param path - workspace-relative or absolute path, either separator.
+         * @param path - an absolute path, either separator.
+         * @param hostId - the selected execution host, or undefined for local.
          * @returns the resource address string.
          */
-        const fileAddress = (sessionId, path) => 'dsh-resource://file/session/'
+        const fileAddress = (sessionId, path, hostId) => 'dsh-resource://file/session/'
           + encodeURIComponent(sessionId)
           + '/'
           + String(path)
@@ -247,6 +250,114 @@
             .split('/')
             .map(segment => encodeURIComponent(segment).replace(/%3A/gi, ':'))
             .join('/')
+          + (typeof hostId === 'string' && hostId !== '' ? '?host=' + encodeURIComponent(hostId) : '')
+
+        /**
+         * Read the working directory and selected execution host of one Session.
+         * An open binding carries the selected host; a list row is the fallback
+         * for a Session that this view does not retain.
+         * @param sessionId - the session whose workspace root owns the path.
+         * @returns `{ cwd, hostId }`; a field is undefined when it is unknown.
+         */
+        const workspaceOf = (sessionId) => {
+          let session
+          try {
+            const sessions = ctx.get('sessions')
+            session = sessions?.binding?.(sessionId)?.session
+          } catch {
+            session = undefined
+          }
+          const host = faceOf(sessionId, 'workingDirectoryHost')
+          if (host !== null && typeof host === 'object'
+            && typeof host.id === 'string' && host.id !== ''
+            && typeof host.cwd === 'string' && host.cwd !== '') {
+            return { cwd: host.cwd, hostId: host.id }
+          }
+          let cwd
+          try {
+            if (typeof session?.workingDirectory === 'function') cwd = session.workingDirectory()
+            if ((typeof cwd !== 'string' || cwd === '') && typeof session?.getSnapshot === 'function') {
+              cwd = session.getSnapshot()?.cwd
+            }
+          } catch {
+            cwd = undefined
+          }
+          if (typeof cwd !== 'string' || cwd === '') {
+            const projected = faceOf(sessionId, 'workingDirectory')
+            if (typeof projected === 'string' && projected !== '') cwd = projected
+          }
+          if (typeof cwd !== 'string' || cwd === '') {
+            try {
+              const state = listState()
+              const row = state?.byId?.[sessionId]
+              const projected = listProjection(state, sessionId, 'workingDirectory')
+              if (typeof projected === 'string' && projected !== '') cwd = projected
+              else if (typeof row?.cwd === 'string' && row.cwd !== '') cwd = row.cwd
+            } catch {
+              cwd = undefined
+            }
+          }
+          return { cwd: typeof cwd === 'string' && cwd !== '' ? cwd : undefined, hostId: undefined }
+        }
+
+        /**
+         * Whether a normalized path is absolute on any host the client serves.
+         * @param path - a path with separators normalized to `/`.
+         * @returns whether the path is absolute.
+         */
+        const isAbsolutePath = path => path.startsWith('/') || /^[A-Za-z]:\//.test(path)
+
+        /**
+         * Resolve a path against the Session's working directory. The 0.4
+         * Workspace Files API requires an absolute location on every call, so a
+         * relative path without a known directory has no location.
+         * @param cwd - the Session's local or execution-host working directory.
+         * @param path - the path to resolve, either separator.
+         * @returns the absolute path, or undefined when it cannot be resolved.
+         */
+        const absolutePathOf = (cwd, path) => {
+          const normalized = String(path).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+          if (isAbsolutePath(normalized)) return normalized
+          if (typeof cwd !== 'string' || cwd === '') return undefined
+          const base = cwd.replace(/\\/g, '/').replace(/\/+$/, '')
+          return base + '/' + normalized
+        }
+
+        /**
+         * Resolve one task path into the Workspace Files location object.
+         * @param sessionId - the session whose workspace owns the path.
+         * @param path - a workspace-relative or absolute path, either separator.
+         * @returns `{ location, folder }`, or undefined when no location can be named.
+         */
+        const resolveLocation = (sessionId, path) => {
+          if (typeof sessionId !== 'string' || sessionId === '') return undefined
+          if (typeof path !== 'string') return undefined
+          const normalized = path.trim().replace(/\\/g, '/')
+          if (normalized === '') return undefined
+          const folder = normalized.endsWith('/')
+          const target = folder ? normalized.replace(/\/+$/, '') : normalized
+          if (target === '') return undefined
+          const { cwd, hostId } = workspaceOf(sessionId)
+          const absolute = absolutePathOf(cwd, target)
+          if (absolute === undefined) return undefined
+          const location = hostId === undefined ? { path: absolute } : { path: absolute, hostId }
+          return { location, folder }
+        }
+
+        /**
+         * The workspace-files Remote, read through the remote service property
+         * so the namespace follows the Host's associated-service key.
+         * @returns the namespace, or undefined when the Remote is absent.
+         */
+        const workspaceFilesService = () => {
+          try {
+            const remote = ctx.get('remote')
+            const service = remote?.workspaceFiles ?? ctx.get('remote:workspaceFiles')
+            return service === null || service === undefined ? undefined : service
+          } catch {
+            return undefined
+          }
+        }
 
         /**
          * Whether one workspace path exists, for the links the board draws.
@@ -259,7 +370,8 @@
          * absence is `undefined`: the caller then keeps its link, because a
          * viewer without the file API must not lose every link.
          * @param sessionId - the session whose workspace root owns the path.
-         * @param path - workspace-relative or absolute path, either separator.
+         * @param path - workspace-relative or absolute path, either separator;
+         *   relative paths resolve against the Session's working directory.
          * @param signal - optional abort signal from the caller.
          * @returns `true` when the file or folder exists, `false` when the
          *   Remote says it is missing, and `undefined` otherwise.
@@ -269,29 +381,14 @@
             if (typeof sessionId !== 'string' || sessionId === '') return undefined
             if (typeof path !== 'string') return undefined
             if (signal !== undefined && signal !== null && signal.aborted === true) return undefined
-            const normalized = path.trim().replace(/\\/g, '/')
-            if (normalized === '') return undefined
-            let service
-            try {
-              service = ctx.get('remote.workspaceFiles')
-            } catch {
-              service = undefined
-            }
-            if (service === null || service === undefined) {
-              try {
-                const remote = ctx.get('remote')
-                service = remote?.workspaceFiles
-              } catch {
-                service = undefined
-              }
-            }
+            const resolved = resolveLocation(sessionId, path)
+            if (resolved === undefined) return undefined
+            const service = workspaceFilesService()
             if (service === null || service === undefined) return undefined
-            const folder = normalized.endsWith('/')
-            const target = folder ? normalized.replace(/\/+$/, '') : normalized
-            if (target === '') return undefined
+            const { location, folder } = resolved
             const method = folder ? 'list' : 'stat'
             if (typeof service[method] !== 'function') return undefined
-            const answer = await service[method](sessionId, target, signal)
+            const answer = await service[method](sessionId, location, signal)
             if (answer === null || typeof answer !== 'object') return undefined
             if (answer.ok === true) return true
             const code = answer.error?.code
@@ -300,7 +397,7 @@
               // file miss is only final for a trailing-slash folder; for a
               // bare path, a successful listing proves the folder exists.
               if (folder || typeof service.list !== 'function') return false
-              const listing = await service.list(sessionId, target, signal)
+              const listing = await service.list(sessionId, location, signal)
               if (listing === null || typeof listing !== 'object') return undefined
               if (listing.ok === true) return true
               if (listing.error?.code === 'workspace-file/not-found') return false
@@ -325,9 +422,11 @@
         /**
          * Open one write scope of a task in the workspace. A file opens the
          * shipped file resource; a folder opens the Files page, because that
-         * page accepts no path. Navigation is best-effort: a missing sidebar
-         * or a resource the installed types cannot open falls back to the
-         * Files page and never throws into the read-only board.
+         * page accepts no path. The 0.4 file address requires an absolute path
+         * and carries the selected execution host, so a relative scope resolves
+         * against the Session's working directory first. Navigation is
+         * best-effort: a missing sidebar, directory or address falls back to
+         * the Files page and never throws into the read-only board.
          * @param sessionId - the session whose workspace root owns the path.
          * @param path - the task's write scope.
          * @returns nothing.
@@ -350,10 +449,15 @@
             openFilesTab()
             return
           }
+          const resolved = resolveLocation(sessionId, path)
+          if (resolved === undefined) {
+            openFilesTab()
+            return
+          }
           try {
             const sidebar = ctx.get('sidebarRight')
             if (sidebar !== null && sidebar !== undefined && typeof sidebar.openResource === 'function') {
-              sidebar.openResource(fileAddress(sessionId, path))
+              sidebar.openResource(fileAddress(sessionId, resolved.location.path, resolved.location.hostId))
               return
             }
           } catch {
@@ -423,34 +527,70 @@
         })()
 
         /**
-         * The final answer inside one Chat snapshot: the last non-empty
-         * Assistant text row, in anchor order. Assistant rows are
-         * `kind: 'assistant-step'` and their prose is the `text` blocks; the
-         * last one is the answer the turn closed with. The navigation preview
-         * is deliberately not used — it is bounded and loses the answer.
+         * The prose of one Assistant row: its `text` blocks joined in order.
+         * Reasoning and tool-call blocks are not part of a written report.
+         * @param row - one Chat row.
+         * @returns the trimmed text; '' when the row carries none.
+         */
+        const answerTextOf = (row) => {
+          const blocks = row?.data?.blocks
+          if (!Array.isArray(blocks)) return ''
+          return blocks
+            .filter(block => block !== null && typeof block === 'object'
+              && block.kind === 'text' && typeof block.text === 'string')
+            .map(block => block.text)
+            .join('')
+            .trim()
+        }
+
+        /**
+         * Read the materialized rows of one Chat snapshot, without throwing.
+         * A hidden row is included: folded process output still carries the
+         * answer and the tool calls.
+         * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
+         * @returns the rows; [] when the snapshot is absent or unreadable.
+         */
+        const chatRowsOf = (snapshot) => {
+          const store = snapshot?.nodes
+          if (store === null || store === undefined || typeof store.values !== 'function') return []
+          try {
+            return Array.from(store.values())
+          } catch {
+            return []
+          }
+        }
+
+        /**
+         * The Turn one Chat row belongs to. A settled Tool result drops the
+         * Turn from its payload, so the row's engine-owned Location carries it;
+         * Assistant rows and running Tool calls also publish it in their data.
+         * @param row - one Chat row.
+         * @returns the Turn number, or undefined when the row has none.
+         */
+        const turnOfRow = (row) => {
+          const data = row?.data
+          if (typeof data?.turn === 'number') return data.turn
+          if (typeof data?.root?.turn === 'number') return data.root.turn
+          const location = row?.location
+          if (location !== null && typeof location === 'object') {
+            if (location.kind === 'step' && typeof location.turn?.turn === 'number') return location.turn.turn
+            if (location.kind === 'turn' && typeof location.turn?.turn === 'number') return location.turn.turn
+          }
+          return undefined
+        }
+
+        /**
+         * The last non-empty Assistant text row of a snapshot, in anchor order.
+         * The navigation preview is deliberately not used — it is bounded and
+         * loses the answer.
          * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
          * @returns the trimmed answer text, or undefined when there is none.
          */
         const finalAnswerOf = (snapshot) => {
-          const store = snapshot?.nodes
-          if (store === null || store === undefined || typeof store.values !== 'function') return undefined
-          let rows
-          try {
-            rows = Array.from(store.values())
-          } catch {
-            return undefined
-          }
           const answers = []
-          for (const row of rows) {
-            if (row === null || row === undefined || row.kind !== 'assistant-step') continue
-            const blocks = row.data?.blocks
-            if (!Array.isArray(blocks)) continue
-            const text = blocks
-              .filter(block => block !== null && typeof block === 'object'
-                && block.kind === 'text' && typeof block.text === 'string')
-              .map(block => block.text)
-              .join('')
-              .trim()
+          for (const row of chatRowsOf(snapshot)) {
+            if (row === null || row === undefined || row.kind !== CHAT_ASSISTANT_KIND) continue
+            const text = answerTextOf(row)
             if (text === '') continue
             answers.push({ anchor: num(row.anchorSeq), text })
           }
@@ -460,34 +600,123 @@
         }
 
         /**
-         * The final answer inside one Chat target, read without throwing.
+         * The Turn in which one task was completed, read from the owning
+         * agent's own chat.
+         *
+         * A Task record carries no report, so the shipped Team tool is the only
+         * durable link between a task and what its owner wrote: the completion
+         * is a `team_task_update` call whose arguments name the task id and the
+         * `complete` action, and that call belongs to exactly one Turn. The
+         * newest matching call wins, so a reopened and completed again task
+         * reports its last run.
+         * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
+         * @param taskId - the Team task id.
+         * @returns the Turn number, or undefined when that call is outside the
+         *   loaded history window (the page is bounded, so an old task can
+         *   have left it).
+         */
+        const completionTurnOf = (snapshot, taskId) => {
+          if (typeof taskId !== 'string' || taskId === '') return undefined
+          let found
+          for (const row of chatRowsOf(snapshot)) {
+            if (row === null || typeof row !== 'object' || row.kind !== CHAT_TOOL_KIND) continue
+            const root = row.data?.root
+            if (root === null || typeof root !== 'object') continue
+            const raw = typeof root.call?.argsRaw === 'string' && root.call.argsRaw !== ''
+              ? root.call.argsRaw
+              : (typeof root.argsRaw === 'string' ? root.argsRaw : '')
+            if (raw === '') continue
+            let args
+            try {
+              args = JSON.parse(raw)
+            } catch {
+              continue
+            }
+            if (args === null || typeof args !== 'object') continue
+            if (args.action !== TASK_COMPLETE_ACTION || args.task_id !== taskId) continue
+            const turn = turnOfRow(row)
+            if (turn === undefined) continue
+            const anchor = num(row.anchorSeq)
+            if (found === undefined || anchor >= found.anchor) found = { anchor, turn }
+          }
+          return found?.turn
+        }
+
+        /**
+         * The closing answer of one Turn: the last non-empty Assistant text row
+         * of that Turn, in anchor order. That is the message the agent wrote as
+         * the report for the work it finished in the Turn.
+         * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
+         * @param turn - the Turn number.
+         * @returns the trimmed answer text, or undefined when the Turn has none.
+         */
+        const turnAnswerOf = (snapshot, turn) => {
+          const answers = []
+          for (const row of chatRowsOf(snapshot)) {
+            if (row === null || row === undefined || row.kind !== CHAT_ASSISTANT_KIND) continue
+            if (turnOfRow(row) !== turn) continue
+            const text = answerTextOf(row)
+            if (text === '') continue
+            answers.push({ anchor: num(row.anchorSeq), text })
+          }
+          if (answers.length === 0) return undefined
+          answers.sort((left, right) => left.anchor - right.anchor)
+          return answers[answers.length - 1].text
+        }
+
+        /**
+         * The report one task owns. A task whose completion call is in the
+         * loaded chat window reports that Turn's closing answer and only it, so
+         * several tasks of one agent each get their own message instead of the
+         * agent's newest one; a Turn that produced no text reports nothing
+         * rather than another task's answer. When the completion call has left
+         * the bounded history page, the agent's latest answer is the only
+         * evidence left, so the board keeps showing it.
+         * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
+         * @param taskId - the Team task id.
+         * @returns the trimmed report text, or undefined.
+         */
+        const taskAnswerOf = (snapshot, taskId) => {
+          const turn = completionTurnOf(snapshot, taskId)
+          if (turn === undefined) return finalAnswerOf(snapshot)
+          return turnAnswerOf(snapshot, turn)
+        }
+
+        /**
+         * The answer inside one Chat target, read without throwing.
          * @param chat - the Chat target source from `assembly.target('chat')`.
+         * @param taskId - the Team task id whose report is wanted, or undefined
+         *   for the agent's latest answer.
          * @returns the answer text, or undefined when the target is absent,
          *   unreadable or still empty.
          */
-        const chatAnswerOf = (chat) => {
+        const chatAnswerOf = (chat, taskId) => {
           try {
-            return finalAnswerOf(chat?.getSnapshot?.())
+            const snapshot = chat?.getSnapshot?.()
+            return taskId === undefined ? finalAnswerOf(snapshot) : taskAnswerOf(snapshot, taskId)
           } catch {
             return undefined
           }
         }
 
         /**
-         * Wait for one Chat target to publish a non-empty answer.
+         * Wait for one Chat target to publish a non-empty answer for the
+         * requested task.
          *
          * Retaining a never-opened agent starts its history opening in the
          * background, so the first synchronous snapshot is empty. Subscribing
          * to the target activates its view builder and wakes the caller on the
          * first conversation publication; the caller therefore settles on the
-         * first answer, the initial open's failure, or the bounded timeout. The
-         * wait is one-shot and never rejects; the caller releases the retained
-         * reference in its own `finally`.
+         * first answer this task owns, the initial open's failure, or the
+         * bounded timeout. The wait is one-shot and never rejects; the caller
+         * releases the retained reference in its own `finally`.
          * @param chat - the Chat target source.
          * @param reference - the retained Session reference; its `ready` may fail.
+         * @param taskId - the Team task id whose report is wanted, or undefined
+         *   for the agent's latest answer.
          * @returns the answer text, or undefined.
          */
-        const waitForChatAnswer = (chat, reference) => new Promise(resolve => {
+        const waitForChatAnswer = (chat, reference, taskId) => new Promise(resolve => {
           let settled = false
           let off
           let timer
@@ -503,7 +732,7 @@
             resolve(value)
           }
           const read = () => {
-            const answer = chatAnswerOf(chat)
+            const answer = chatAnswerOf(chat, taskId)
             if (answer !== undefined) finish(answer)
             return answer
           }
@@ -526,7 +755,7 @@
           // A builder may fill synchronously inside subscribe.
           if (read() !== undefined) return
           if (typeof setTimeout === 'function') {
-            timer = setTimeout(() => { finish(chatAnswerOf(chat)) }, REPORT_WAIT_MS)
+            timer = setTimeout(() => { finish(chatAnswerOf(chat, taskId)) }, REPORT_WAIT_MS)
           }
           const ready = reference === undefined || reference === null ? undefined : reference.ready
           if (ready !== null && typeof ready === 'object' && typeof ready.then === 'function') {
@@ -541,19 +770,24 @@
         })
 
         /**
-         * Read a subagent's final answer from its chat, without opening a tab.
+         * Read one task's report from its owner's chat, without opening a tab.
+         *
          * The task record carries no report, so the answer is read from the
-         * live conversation: retain the session, resolve its Chat target, read
-         * the snapshot once, and — because a never-opened session's history is
-         * still opening, so that first snapshot is empty — wait briefly for the
-         * target to publish its first non-empty answer. The retained reference
-         * is released in `finally`. A missing service, an unopened session, an
+         * live conversation: retain the session, resolve its Chat target, and
+         * pick the closing answer of the Turn that completed this task. That
+         * link is what keeps two tasks of one agent from sharing the agent's
+         * newest message. A never-opened session's history is still opening, so
+         * the first snapshot is empty; the read then waits briefly for the
+         * target to publish an answer for this task. The retained reference is
+         * released in `finally`. A missing service, an unopened session, an
          * open that fails or a timeout resolves to undefined rather than
          * rejecting, so the dialog shows its empty state.
          * @param agentId - the owner session id.
-         * @returns the final answer text, or undefined.
+         * @param taskId - the Team task id whose report is wanted; omitted only
+         *   asks for the agent's latest answer.
+         * @returns the report text, or undefined.
          */
-        const loadAgentReport = async (agentId) => {
+        const loadAgentReport = async (agentId, taskId) => {
           let reference
           try {
             if (typeof agentId !== 'string' || agentId === '') return undefined
@@ -563,8 +797,14 @@
               ? sessions.subagentAddress(agentId)
               : undefined
             // A Lead owner has no subagent address, but its identity is a
-            // valid retain target too.
-            reference = sessions.retain(address ?? agentId, { source: 'agent-team-viewer' })
+            // valid retain target too. The Conversation binding folds the
+            // event window only while some reference retains its
+            // `conversation` facet; without it the Chat target stays empty
+            // even after the history has fully opened.
+            reference = sessions.retain(address ?? agentId, {
+              source: 'agent-team-viewer',
+              facets: { conversation: true },
+            })
             const binding = reference?.binding
             if (binding === null || binding === undefined) return undefined
             const conversation = ctx.get('uiConversation')
@@ -574,10 +814,10 @@
             if (assembly === null || assembly === undefined || typeof assembly.target !== 'function') return undefined
             const chat = assembly.target('chat')
             if (chat === null || chat === undefined || typeof chat.getSnapshot !== 'function') return undefined
-            const immediate = chatAnswerOf(chat)
+            const immediate = chatAnswerOf(chat, taskId)
             if (immediate !== undefined) return immediate
             if (typeof chat.subscribe !== 'function') return undefined
-            return await waitForChatAnswer(chat, reference)
+            return await waitForChatAnswer(chat, reference, taskId)
           } catch {
             // The report is optional context; a failure is an empty tab.
             return undefined
@@ -817,7 +1057,7 @@
             key: TAB_ID,
             locale: NS,
             inject: (sessionId) => ({ sessionId, services }),
-          }, BoardTab)), 'agent-team-viewer: board')
+          }, BoardTabView)), 'agent-team-viewer: board')
 
           // The chip's own title seat: `title()` is captured when the tab
           // opens, and only this registration follows a language change.
@@ -849,6 +1089,17 @@
           inject: () => ({}),
         }, SettingsSection))
 
+        // The same view settings page on the plugin's own page in Plugins.
+        // The plug-in manager renders `plugins.bundle.config` between the
+        // bundle's description and its rows, keyed by the package name; the
+        // page supplies the `view` prop, which the settings page does not need.
+        ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+          name: 'plugins.bundle.config',
+          key: PACKAGE_NAME,
+          locale: NS,
+          inject: () => ({}),
+        }, SettingsSection))
+
         // The Settings navigation row carries the same mark as the board tab
         // instead of the settings shell's generic gear; the shared id pairs
         // this icon with the section above.
@@ -860,35 +1111,9 @@
         }, KanbanArtwork))
 
         // The task record keeps no timestamps, so the elapsed labels come from
-        // watching the board. This watcher runs for as long as the page does,
-        // which is what lets a task that started before the panel was opened
-        // still show a start time.
-        ctx.inject(['sessions'], (scope) => {
-          scope.effect(() => {
-            const collect = () => {
-              try {
-                const state = scope.sessions.list.getSnapshot()
-                const bundles = state?.projectionsBySession ?? {}
-                const seen = []
-                for (const id of Object.keys(bundles)) {
-                  const team = listProjection(state, id, TEAM_PROJECTION)
-                  if (Array.isArray(team?.tasks)) {
-                    for (const task of team.tasks) seen.push(task)
-                  }
-                }
-                if (seen.length > 0) noteObservations(seen)
-              } catch {
-                // A snapshot without the projection is the normal first state.
-              }
-            }
-            collect()
-            const off = typeof scope.sessions.list.subscribe === 'function' ? scope.sessions.list.subscribe(collect) : undefined
-            const timer = window.setInterval(collect, REFRESH_MS)
-            return () => {
-              if (typeof off === 'function') off()
-              window.clearInterval(timer)
-            }
-          }, 'agent-team-viewer: observation watcher')
-        })
+        // the visible board watching its own tasks (see useTeamModel). There is
+        // deliberately no page-wide watcher here: opening DSH must not scan the
+        // tasks of every Session, and a board in a Session the user has not
+        // selected must not do any work until that Session is shown.
       },
     }

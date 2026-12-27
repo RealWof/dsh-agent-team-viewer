@@ -21,6 +21,11 @@ window.__ModuleLoader__.load({
 
     /** Client locale namespace holding every visible string. */
     const NS = 'agent-team-viewer'
+    /**
+     * The bundle's package name: the key of its `plugins.bundle.config` slot,
+     * where the plug-in manager renders this plugin's settings on its page.
+     */
+    const PACKAGE_NAME = 'dsh-agent-team-viewer'
     /** Tab-type identity: the tab-type registration id and the body slot key. */
     const TAB_ID = 'dsh-agent-team-viewer'
     /** Page kind the header button opens. A page kind carries no resource patterns. */
@@ -64,8 +69,15 @@ window.__ModuleLoader__.load({
     const LEDGER_LIMIT = 400
     /** Re-render cadence for the ticking "running for" label, in milliseconds. */
     const TICK_MS = 15000
-    /** Session-list refresh cadence while the board is open, in milliseconds. */
+    /** Refresh cadence while an awake board has work to follow, in milliseconds. */
     const REFRESH_MS = 20000
+    /**
+     * How long a hidden board stays awake after its last running agent or live
+     * job settles. Timers and polling stop at once; this short window only
+     * lets trailing turn-end projections and cost updates land (and get their
+     * timeline stamps) before the board goes to sleep.
+     */
+    const WORK_SETTLE_MS = 3000
     /**
      * How long the task dialog waits for a never-opened agent's Chat target to
      * publish its final answer. The retained session opens its history in the
@@ -75,6 +87,15 @@ window.__ModuleLoader__.load({
      * the dialog.
      */
     const REPORT_WAIT_MS = 2000
+    /** Chat row kind carrying one Assistant step; its text blocks are the report. */
+    const CHAT_ASSISTANT_KIND = 'assistant-step'
+    /** Chat row kind carrying one Tool call lifecycle; completion calls live here. */
+    const CHAT_TOOL_KIND = 'tool-call'
+    /**
+     * The Team task action whose call closes a task. The Turn that call belongs
+     * to is the Turn whose closing answer is that task's report.
+     */
+    const TASK_COMPLETE_ACTION = 'complete'
     /**
      * How many settled agents one board mount may check for a failed last turn.
      * Each check opens the session's durable event window cheaply, but a huge
@@ -122,15 +143,18 @@ window.__ModuleLoader__.load({
     ]
 
     /**
-     * The agents broken down by the same statuses the task board uses: running,
-     * completed, and never run. Each group renders like a task column.
+     * The agents broken down by the same statuses the task board uses: never
+     * run, running, and completed. Idle leads by default so the agents that
+     * need attention sit near the top; each group renders like a task column.
      * @type {ReadonlyArray<{ key: string, activity: string, state: string, labelKey: string }>}
      */
     const AGENT_COLUMNS = [
+      { key: 'idle', activity: 'inactive', state: 'idle', labelKey: 'colAgentIdle' },
       { key: 'active', activity: 'running', state: 'ongoing', labelKey: 'colActive' },
       { key: 'done', activity: 'completed', state: 'done', labelKey: 'colDone' },
-      { key: 'idle', activity: 'inactive', state: 'idle', labelKey: 'colAgentIdle' },
     ]
+    /** The previous column order, restored by turning `idleAgentsFirst` off. */
+    const AGENT_COLUMNS_PREVIOUS = ['active', 'done', 'idle']
 
     /** Task status -> the product's state name, keyed like the Team task list. */
     const STATUS_STATES = { pending: 'idle', in_progress: 'ongoing', completed: 'done' }
@@ -157,7 +181,7 @@ window.__ModuleLoader__.load({
     const STATS_STATUSES = { in_progress: true, completed: true }
 
     /** Cost namespace of the optional cost-meter plugin, if the profile has it. */
-    const COST_REMOTE = 'remote.costMeter'
+    const COST_REMOTE = 'remote:costMeter'
 
 /* ------------------------------------------------------------------ *
  * Icons — Lucide-derived geometry (ISC), inlined so the bundle needs no
@@ -298,10 +322,11 @@ window.__ModuleLoader__.load({
      * Subagents menu's, and the model line is opt-in. `showModelProvider`,
      * `showModelName` and `showModelEffort` pick the parts of that line; the
      * provider stays off by default.
-     * @type {{ autoRoleGroups: boolean, customGroups: boolean, customGroupsText: string, taskCustomGroups: boolean, taskCustomGroupsText: string, sort: string, animateCards: boolean, animationMs: number, animateText: boolean, uiScale: number, dialogScale: number, showAgentModel: boolean, showModelProvider: boolean, showModelName: boolean, showModelEffort: boolean }}
+     * @type {{ autoRoleGroups: boolean, idleAgentsFirst: boolean, customGroups: boolean, customGroupsText: string, taskCustomGroups: boolean, taskCustomGroupsText: string, sort: string, animateCards: boolean, animationMs: number, animateText: boolean, uiScale: number, dialogScale: number, showAgentModel: boolean, showModelProvider: boolean, showModelName: boolean, showModelEffort: boolean }}
      */
     const VIEW_SETTINGS_DEFAULTS = {
       autoRoleGroups: true,
+      idleAgentsFirst: true,
       customGroups: false,
       customGroupsText: '',
       taskCustomGroups: false,
@@ -350,6 +375,7 @@ window.__ModuleLoader__.load({
       const sort = VIEW_SORTS.includes(read('sort')) ? read('sort') : VIEW_SETTINGS_DEFAULTS.sort
       return {
         autoRoleGroups: boolean(read('autoRoleGroups'), VIEW_SETTINGS_DEFAULTS.autoRoleGroups),
+        idleAgentsFirst: boolean(read('idleAgentsFirst'), VIEW_SETTINGS_DEFAULTS.idleAgentsFirst),
         customGroups: boolean(read('customGroups'), VIEW_SETTINGS_DEFAULTS.customGroups),
         customGroupsText: typeof read('customGroupsText') === 'string'
           ? read('customGroupsText')
@@ -448,11 +474,22 @@ window.__ModuleLoader__.load({
 
     /**
      * The view settings and a writer, as a hook.
+     *
+     * A hidden board pauses its subscription to the browser-local store: an
+     * edit made on the settings page must not re-render every background
+     * board. Returning to the board re-reads the live value, so a changed
+     * preference still lands on the first render after the return.
+     * @param active - whether the calling board is on screen; defaults to true
+     *   so settings pages and older hosts keep the always-live subscription.
      * @returns `[settings, update]`, where `update(patch)` writes one change.
      */
-    function useViewSettings() {
+    function useViewSettings(active = true) {
       const [settings, setSettings] = useState(() => VIEW_SETTINGS.value)
-      useEffect(() => subscribeViewSettings(() => { setSettings(VIEW_SETTINGS.value) }), [])
+      useEffect(() => {
+        if (active !== true) return undefined
+        setSettings(VIEW_SETTINGS.value)
+        return subscribeViewSettings(() => { setSettings(VIEW_SETTINGS.value) })
+      }, [active])
       const update = useCallback(patch => { writeViewSettings(patch) }, [])
       return [settings, update]
     }
@@ -671,6 +708,7 @@ window.__ModuleLoader__.load({
             VIEW_SCALE_MIN, VIEW_SCALE_MAX, VIEW_SCALE_STEP, formatScale)),
 
         h(SettingsGroup, { title: t('agentsHeading'), icon: 'users' },
+          switchRow('idleAgentsFirst', t('setIdleAgentsFirst'), t('setIdleAgentsFirstHint')),
           switchRow('showAgentModel', t('setShowAgentModel'), t('setShowAgentModelHint')),
           switchRow('showModelProvider', t('setShowModelProvider'), t('setShowModelProviderHint'), false,
             settings.showAgentModel !== true),
@@ -861,6 +899,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: 'Keeps the model id in the agent model line.',
       setShowModelEffort: 'Show the reasoning effort',
       setShowModelEffortHint: 'Keeps the reasoning level in the agent model line.',
+      setIdleAgentsFirst: 'Idle agents first',
+      setIdleAgentsFirstHint: 'Puts agents without activity in the first column; turn off to restore In progress → Done → Idle.',
       agentModeHint: 'Continuable agents keep their session for follow-up messages; one-shot agents finish after the task; external agents run outside this board.',
     }
 
@@ -1025,6 +1065,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: 'Оставляет идентификатор модели в строке модели агента.',
       setShowModelEffort: 'Показывать уровень рассуждений',
       setShowModelEffortHint: 'Оставляет уровень рассуждений в строке модели агента.',
+      setIdleAgentsFirst: 'Сначала без активности',
+      setIdleAgentsFirstHint: 'Ставит агентов без активности в первую колонку; выключите, чтобы вернуть порядок «В работе → Готово → Без активности».',
       agentModeHint: 'Продолжаемые агенты сохраняют сессию для следующих сообщений; одноразовые завершаются после задачи; внешние работают вне этой доски.',
     }
 
@@ -1189,6 +1231,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: '在代理模型行中保留模型 ID。',
       setShowModelEffort: '显示推理等级',
       setShowModelEffortHint: '在代理模型行中保留推理等级。',
+      setIdleAgentsFirst: '空闲代理优先',
+      setIdleAgentsFirstHint: '将没有活动的代理放在第一列；关闭后恢复为“进行中 → 已完成 → 空闲”。',
       agentModeHint: '可续代理会保留会话以便后续消息；一次性代理在任务完成后结束；外部代理在此看板之外运行。',
     }
 
@@ -1353,6 +1397,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: 'エージェントのモデル行にモデル ID を残します。',
       setShowModelEffort: '推論レベルを表示',
       setShowModelEffortHint: 'エージェントのモデル行に推論レベルを残します。',
+      setIdleAgentsFirst: '待機中のエージェントを先頭に',
+      setIdleAgentsFirstHint: '活動のないエージェントを最初の列に表示します。オフにすると「進行中 → 完了 → 待機中」に戻ります。',
       agentModeHint: '継続可能なエージェントはフォローアップ用にセッションを保持し、ワンショットはタスク後に終了し、外部エージェントはこのボードの外で動作します。',
     }
 
@@ -1517,6 +1563,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: 'Mantiene el id del modelo en la línea del agente.',
       setShowModelEffort: 'Mostrar el esfuerzo de razonamiento',
       setShowModelEffortHint: 'Mantiene el nivel de razonamiento en la línea del agente.',
+      setIdleAgentsFirst: 'Agentes inactivos primero',
+      setIdleAgentsFirstHint: 'Coloca los agentes sin actividad en la primera columna; desactívalo para volver a En curso → Hechas → Inactivos.',
       agentModeHint: 'Los agentes continuables conservan su sesión para mensajes posteriores; los de un solo uso terminan con la tarea; los externos se ejecutan fuera de este tablero.',
     }
 
@@ -1681,6 +1729,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: 'Garde l\u2019identifiant du modèle dans la ligne de l\u2019agent.',
       setShowModelEffort: 'Afficher l\u2019effort de raisonnement',
       setShowModelEffortHint: 'Garde le niveau de raisonnement dans la ligne de l\u2019agent.',
+      setIdleAgentsFirst: 'Agents inactifs en premier',
+      setIdleAgentsFirstHint: 'Place les agents sans activité dans la première colonne ; désactivez-le pour revenir à En cours → Terminées → Inactifs.',
       agentModeHint: 'Les agents continuables gardent leur session pour les messages suivants ; les agents ponctuels finissent avec la tâche ; les agents externes travaillent hors de ce tableau.',
     }
 
@@ -1845,6 +1895,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: 'Behält die Modell-ID in der Modellzeile des Agenten.',
       setShowModelEffort: 'Denkaufwand anzeigen',
       setShowModelEffortHint: 'Behält die Denkstufe in der Modellzeile des Agenten.',
+      setIdleAgentsFirst: 'Inaktive Agenten zuerst',
+      setIdleAgentsFirstHint: 'Setzt Agenten ohne Aktivität in die erste Spalte; ausschalten, um wieder auf In Arbeit → Fertig → Inaktiv zu wechseln.',
       agentModeHint: 'Fortsetzbare Agenten behalten ihre Sitzung für Folgenachrichten; Einmal-Agenten enden mit der Aufgabe; externe Agenten laufen außerhalb dieses Boards.',
     }
 
@@ -2009,6 +2061,8 @@ window.__ModuleLoader__.load({
       setShowModelNameHint: 'Mantém o id do modelo na linha do agente.',
       setShowModelEffort: 'Mostrar o esforço de raciocínio',
       setShowModelEffortHint: 'Mantém o nível de raciocínio na linha do agente.',
+      setIdleAgentsFirst: 'Agentes inativos primeiro',
+      setIdleAgentsFirstHint: 'Coloca os agentes sem atividade na primeira coluna; desative para voltar a Em andamento → Concluídas → Inativos.',
       agentModeHint: 'Agentes continuáveis mantêm a sessão para mensagens de seguimento; agentes de uso único terminam com a tarefa; agentes externos rodam fora deste quadro.',
     }
 
@@ -2440,8 +2494,8 @@ window.__ModuleLoader__.load({
     }
 
     /** One metric tile of the inspector. */
-    function Metric({ label, value, sub = undefined, icon = undefined }) {
-      return h('div', { className: 'tk-metric' },
+    function Metric({ label, value, sub = undefined, icon = undefined, title = undefined }) {
+      return h('div', { className: 'tk-metric', title },
         h('span', { className: 'tk-metric-label' }, icon === undefined ? null : h(Icon, { name: icon, size: 10 }), label),
         h('span', { className: 'tk-metric-value' }, h(AnimatedText, { text: value })),
         sub === undefined || sub === null ? null : h('span', { className: 'tk-metric-sub' }, sub))
@@ -3062,6 +3116,21 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The hover text of a token figure: the input, output and combined cached
+     * counters behind the total the value shows.
+     * @param tokens - normalized counters with `input`, `output` and either
+     *   `cache` or the read/write pair.
+     * @param t - translate function.
+     * @returns the tooltip string.
+     */
+    function tokenBreakdown(tokens, t) {
+      const cache = tokens?.cache ?? (num(tokens?.cacheRead) + num(tokens?.cacheWrite))
+      return t('metricTokens') + ': ' + formatTokens(tokens?.input) + ' ' + t('tokensIn') + ', '
+        + formatTokens(tokens?.output) + ' ' + t('tokensOut') + ', '
+        + formatTokens(cache) + ' ' + t('tokensCache')
+    }
+
+    /**
      * Format a money amount; sub-cent amounts keep four decimals.
      * @param value - the amount.
      * @param symbol - currency sign.
@@ -3156,7 +3225,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Module-wide ledger: the watcher folds into it, the board reads it. */
+    /** Module-wide ledger: each visible board folds into it and reads it. */
     const LEDGER = { value: readLedger(), listeners: new Set() }
 
     /** Tell every mounted surface that the ledger moved. */
@@ -3172,7 +3241,7 @@ window.__ModuleLoader__.load({
 
     /**
      * Fold the given task views into the shared ledger, stamping first-seen
-     * transitions. Called by the always-on watcher and by the board.
+     * transitions. Called by each visible board for its own tasks.
      *
      * Every task gets `f`, the first moment the board ever saw it, so the
      * columns can be ordered by when the work appeared rather than by id. A
@@ -3233,15 +3302,23 @@ window.__ModuleLoader__.load({
 
     /**
      * Subscribe one component to the ledger.
-     * @returns the current ledger, re-read on every change.
+     *
+     * A hidden board does not subscribe and keeps the ledger it drew: one
+     * visible board's task transition must not re-render every background
+     * board. On return the effect re-reads the live ledger, and the listener
+     * continues from there.
+     * @param active - whether the calling board's data layer is awake; defaults to true.
+     * @returns the current ledger, re-read on every change while active.
      */
-    function useLedger() {
+    function useLedger(active = true) {
       const [value, setValue] = useState(() => LEDGER.value)
       useEffect(() => {
+        if (active !== true) return undefined
+        setValue(LEDGER.value)
         const listener = () => { setValue(LEDGER.value) }
         LEDGER.listeners.add(listener)
         return () => { LEDGER.listeners.delete(listener) }
-      }, [])
+      }, [active])
       return value
     }
 
@@ -3879,16 +3956,25 @@ window.__ModuleLoader__.load({
 
     /**
      * Sum a token-usage projection into the counters the board shows.
+     * Input, output and the cached read/write tokens are disjoint counters, so
+     * the total is their sum; `cache` is the combined cached count the board
+     * displays as the third part.
      * @param usage - the tokenUsage projection value.
      * @returns normalized counters; zeros when the projection is missing.
      */
     function tokensOf(usage) {
+      const input = num(usage?.uncachedInputTokens)
+      const output = num(usage?.outputTokens)
+      const cacheRead = num(usage?.cacheReadTokens)
+      const cacheWrite = num(usage?.cacheWriteTokens)
+      const cache = cacheRead + cacheWrite
       return {
-        input: num(usage?.uncachedInputTokens),
-        output: num(usage?.outputTokens),
-        cacheRead: num(usage?.cacheReadTokens),
-        cacheWrite: num(usage?.cacheWriteTokens),
-        total: num(usage?.uncachedInputTokens) + num(usage?.outputTokens),
+        input,
+        output,
+        cacheRead,
+        cacheWrite,
+        cache,
+        total: input + output + cache,
       }
     }
 
@@ -4391,19 +4477,27 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Watch the job rosters of the given sessions while the board is mounted,
+     * Watch the job rosters of the given sessions while the board's data layer is awake,
      * and read them again on every change. Only the rosters are read: no
      * observation stream, no kill. Without the jobs service the board renders
      * exactly as before, because every call degrades to "nothing".
+     *
+     * A hidden board releases every roster watcher and its snapshot
+     * subscription: the jobs service opens a stream per watched session, so a
+     * board sitting in a background Session must hold none. The memoised
+     * roster stays as last drawn; on return the first snapshot read catches
+     * the board up immediately.
      * @param services - the injected face: `jobsSnapshot`, `watchJobs`, `subscribeJobs`.
      * @param sessionIds - the sessions to watch, already capped by the caller.
+     * @param active - whether the board's data layer is awake; defaults to true.
      * @returns `{ byAgent }`; `byAgent` holds only watched agents, and is empty
      *   when the jobs service is absent.
      */
-    function useAgentJobs(services, sessionIds) {
+    function useAgentJobs(services, sessionIds, active = true) {
       const [version, setVersion] = useState(0)
       const key = sessionIds.join(',')
       useEffect(() => {
+        if (active !== true) return undefined
         const stops = []
         for (const id of sessionIds) {
           try {
@@ -4454,7 +4548,7 @@ window.__ModuleLoader__.load({
           }
         }
         // The key stands for the id list and stays stable across identical renders.
-      }, [key, services])
+      }, [key, services, active])
       return useMemo(() => {
         let snapshot
         try {
@@ -4485,12 +4579,17 @@ window.__ModuleLoader__.load({
      * so the first check per settled agent is what covers failures that
      * happened before the board was opened.
      *
+     * A hidden board does not backfill and buffers live failures as ids only:
+     * receiving a push must not re-render a background board. On return the
+     * durable reader re-checks just those sessions, so the mark stays right
+     * without reopening the whole tree's history.
      * @param services - the injected face: `subscribeSessionErrors`, `loadSessionError`.
      * @param agents - the strip rows, including the Lead, in render order.
+     * @param active - whether the board's data layer is awake; defaults to true.
      * @returns a map from agent id to `{ message, code?, at }`; only agents
      *   that are not running appear in it.
      */
-    function useAgentErrors(services, agents) {
+    function useAgentErrors(services, agents, active = true) {
       const [errors, setErrors] = useState({})
       const checked = useRef(new Set())
       const mounted = useRef(true)
@@ -4499,11 +4598,17 @@ window.__ModuleLoader__.load({
       agentsRef.current = agents
       const errorsRef = useRef(errors)
       errorsRef.current = errors
+      const activeRef = useRef(active !== false)
+      activeRef.current = active !== false
+      /** Sessions whose live failure arrived while the board was hidden. */
+      const missed = useRef(new Set())
       // A settled/running flip is the retry edge the mark follows.
       const agentKey = agents.map(agent => agent.id + ':' + (agent.running === true ? '1' : '0')).join(',')
 
       // The live push fires for every failed turn, including sessions whose
-      // card is not open and subagents the chat never activated.
+      // card is not open and subagents the chat never activated. The
+      // subscription stays mounted so a failure while hidden is not lost, but
+      // a hidden board records only the id and does not set state.
       useEffect(() => {
         let off
         try {
@@ -4512,6 +4617,10 @@ window.__ModuleLoader__.load({
               if (mounted.current !== true) return
               if (event === null || typeof event !== 'object') return
               if (typeof event.sessionId !== 'string' || event.sessionId === '') return
+              if (activeRef.current !== true) {
+                missed.current.add(event.sessionId)
+                return
+              }
               const message = typeof event.message === 'string' ? event.message : ''
               const at = typeof event.at === 'number' && Number.isFinite(event.at) ? event.at : Date.now()
               setErrors(current => ({ ...current, [event.sessionId]: { message, at } }))
@@ -4549,38 +4658,80 @@ window.__ModuleLoader__.load({
         mounted.current = true
         return () => {
           mounted.current = false
-          const active = controller.current
+          const pending = controller.current
           controller.current = undefined
           try {
-            if (active !== undefined && typeof active.abort === 'function') active.abort()
+            if (pending !== undefined && typeof pending.abort === 'function') pending.abort()
           } catch {
             // Aborting an already aborted check is harmless.
           }
         }
       }, [])
 
+      // A failure that arrived while hidden is read back from the durable last
+      // turn once the board returns; only those sessions are touched.
+      useEffect(() => {
+        if (active !== true || missed.current.size === 0) return undefined
+        const ids = [...missed.current]
+        missed.current.clear()
+        let live = true
+        let pending = controller.current
+        if (pending === undefined && typeof AbortController === 'function') {
+          pending = new AbortController()
+          controller.current = pending
+        }
+        const signal = pending?.signal
+        const run = async () => {
+          for (const id of ids) {
+            if (!live || mounted.current !== true || activeRef.current !== true || signal?.aborted === true) return
+            let value
+            try {
+              value = typeof services.loadSessionError === 'function'
+                ? await services.loadSessionError(id, signal)
+                : undefined
+            } catch {
+              value = undefined
+            }
+            if (!live || mounted.current !== true || activeRef.current !== true) return
+            setErrors(current => {
+              if (value === null || value === undefined) {
+                if (current[id] === undefined) return current
+                const next = { ...current }
+                delete next[id]
+                return next
+              }
+              return { ...current, [id]: value }
+            })
+          }
+        }
+        run()
+        return () => { live = false }
+      }, [active, services])
+
       // Backfill once per settled agent, low concurrency and bounded in count.
       // `checked` is marked before the read so re-renders cannot duplicate it.
+      // A hidden board performs no reads until it is visible again.
       useEffect(() => {
+        if (active !== true) return
         if (typeof services.loadSessionError !== 'function') return
-        let active = controller.current
-        if (active === undefined && typeof AbortController === 'function') {
-          active = new AbortController()
-          controller.current = active
+        let pending = controller.current
+        if (pending === undefined && typeof AbortController === 'function') {
+          pending = new AbortController()
+          controller.current = pending
         }
-        const signal = active?.signal
-        const pending = []
+        const signal = pending?.signal
+        const queue = []
         for (const agent of agentsRef.current) {
           if (checked.current.size >= SESSION_ERROR_CHECK_CAP) break
           if (agent.running === true) continue
           if (errorsRef.current[agent.id] !== undefined) continue
           if (checked.current.has(agent.id)) continue
           checked.current.add(agent.id)
-          pending.push(agent.id)
+          queue.push(agent.id)
         }
-        if (pending.length === 0) return
+        if (queue.length === 0) return
         const run = async () => {
-          for (const id of pending) {
+          for (const id of queue) {
             if (mounted.current !== true || signal?.aborted === true) return
             let value
             try {
@@ -4594,7 +4745,7 @@ window.__ModuleLoader__.load({
           }
         }
         run()
-      }, [agentKey, services])
+      }, [active, agentKey, services])
 
       return useMemo(() => {
         const visible = {}
@@ -4635,13 +4786,15 @@ window.__ModuleLoader__.load({
      * @param props - the slot's framework props (`useProjection`, `useSessions`,
      *   `useSessionStatus`, `sessionId`).
      * @param services - the injected face: `faceOf`, `refreshProjections`, `loadCosts`, `listState`, `subscribeList`.
+     * @param visible - whether the board is on screen. A hidden board still
+     *   stays awake while its tree has ongoing work (a running agent or a live
+     *   background job) so its timeline stamps, metrics and costs keep up; it
+     *   sleeps when idle and wakes again when work starts.
      * @returns the model the board renders.
      */
-    function useTeamModel(props, services) {
+    function useTeamModel(props, services, visible = true) {
       const { t } = props
-      // The card order, the agent order and the grouping all follow the view
-      // settings, so the model subscribes to the same browser-local store.
-      const [settings] = useViewSettings()
+      const visibleNow = visible !== false
       // The seat supplies these hooks for session-scoped slots. Fall back to
       // the injected session-list face when a host build does not, so the board
       // still renders instead of failing on an absent prop.
@@ -4650,17 +4803,68 @@ window.__ModuleLoader__.load({
       // `useSessionStatus` is a global standard prop, so every slot gets it; the
       // fallback keeps an older host rendering with the list summary alone.
       const useStatusProp = typeof props.useSessionStatus === 'function' ? props.useSessionStatus : null
-      const own = useProjectionProp === null ? undefined : useProjectionProp(TEAM_PROJECTION)
+      // The tree's session ids, refreshed after every render. The tiny activity
+      // selector below reads only whether one of them is running: a hidden
+      // idle board thus re-renders when work starts or stops in its own tree,
+      // not for other Sessions or other status churn.
+      const trackedIds = useRef([])
+      const activitySelector = useCallback(value => {
+        if (value === null || value === undefined || typeof value.get !== 'function') return false
+        for (const id of trackedIds.current) {
+          if (value.get(id)?.running === true) return true
+        }
+        return false
+      }, [])
+      const treeRunning = useStatusProp === null ? false : useStatusProp(activitySelector) === true
+      // `awake` means the data layer is live: the board is visible, or its tree
+      // still has work. State (not a render-local constant) lets the job,
+      // ledger, error and polling effects see the wake/sleep transition.
+      const [awake, setAwake] = useState(visibleNow)
+      // The card order, the agent order and the grouping all follow the view
+      // settings, so the model subscribes to the same browser-local store.
+      const [settings] = useViewSettings(awake)
+      // While asleep, each selector returns the last snapshot it handed the
+      // component. The stores keep updating their own snapshots, but the
+      // background component sees an unchanged selection and does not
+      // re-render. Waking hands the hooks the live snapshot again without
+      // resetting any board state.
+      const heldProjection = useRef(undefined)
+      const projectionSelector = useCallback(value => {
+        if (awake === true) {
+          heldProjection.current = value
+          return value
+        }
+        return heldProjection.current
+      }, [awake])
+      const own = useProjectionProp === null ? undefined : useProjectionProp(TEAM_PROJECTION, projectionSelector)
       const [, setVersion] = useState(0)
+      const heldState = useRef(undefined)
+      const sessionsSelector = useCallback(snapshot => {
+        if (awake === true) {
+          heldState.current = snapshot
+          return snapshot
+        }
+        return heldState.current
+      }, [awake])
       const state = useSessionsProp === null
         ? services.listState()
-        : useSessionsProp(snapshot => snapshot)
-      const statuses = useStatusProp === null ? undefined : useStatusProp(value => value)
+        : useSessionsProp(sessionsSelector)
+      const heldStatuses = useRef(undefined)
+      const statusesSelector = useCallback(value => {
+        if (awake === true) {
+          heldStatuses.current = value
+          return value
+        }
+        return heldStatuses.current
+      }, [awake])
+      const statuses = useStatusProp === null ? undefined : useStatusProp(statusesSelector)
       useEffect(() => {
+        if (awake !== true) return undefined
         if (useSessionsProp !== null) return undefined
+        setVersion(value => value + 1)
         return services.subscribeList(() => { setVersion(value => value + 1) })
         // Both props and services are stable for the life of the mount.
-      }, [])
+      }, [awake, services])
 
       const resolved = useMemo(() => resolveTeam(state, props.sessionId, own), [state, props.sessionId, own])
       const team = resolved.team
@@ -4669,7 +4873,7 @@ window.__ModuleLoader__.load({
       const tree = useMemo(() => collectAgents(state, rootId, statuses, limit), [state, rootId, statuses, limit])
       const agents = tree.agents
       const agentIds = tree.childIds
-      const ledger = useLedger()
+      const ledger = useLedger(awake)
       const [costs, setCosts] = useState({})
       const [now, setNow] = useState(() => Date.now())
       const [costState, setCostState] = useState('idle')
@@ -4694,7 +4898,10 @@ window.__ModuleLoader__.load({
         setLimit(current => (current === value ? current : value))
       }, [services])
 
-      useEffect(() => { readLimit() }, [readLimit])
+      useEffect(() => {
+        if (awake !== true || limitKnown.current === true) return
+        readLimit()
+      }, [awake, readLimit])
 
       const tasks = useMemo(() => {
         const list = Array.isArray(team?.tasks) ? team.tasks : []
@@ -4702,13 +4909,9 @@ window.__ModuleLoader__.load({
       }, [team])
 
       useEffect(() => {
+        if (awake !== true) return
         noteObservations(tasks)
-      }, [tasks])
-
-      useEffect(() => {
-        const timer = window.setInterval(() => { setNow(Date.now()) }, TICK_MS)
-        return () => { window.clearInterval(timer) }
-      }, [])
+      }, [awake, tasks])
 
       /** The Lead session as an agent-shaped row, so owner lookups cover it too. */
       const lead = useMemo(() => {
@@ -4770,9 +4973,10 @@ window.__ModuleLoader__.load({
           return String(left.name).localeCompare(String(right.name))
         })
       }, [agents, lead])
+      trackedIds.current = stripAgents.map(agent => agent.id)
 
       /** The failed-last-turn marks of the strip, per mount and by agent id. */
-      const agentErrors = useAgentErrors(services, stripAgents)
+      const agentErrors = useAgentErrors(services, stripAgents, awake)
 
       /**
        * The sessions whose job rosters the board watches. The strip lists the
@@ -4790,23 +4994,67 @@ window.__ModuleLoader__.load({
       }, [stripAgents])
 
       /** The attributed jobs of every watched agent; read-only and optional. */
-      const jobs = useAgentJobs(services, jobsIds)
+      const jobs = useAgentJobs(services, jobsIds, awake)
+
+      // A live job keeps the tree busy after its launching agent's turn ended:
+      // the background time and elapsed counters keep moving until it settles.
+      const jobsLive = useMemo(() => {
+        for (const id of Object.keys(jobs.byAgent)) {
+          const rows = jobs.byAgent[id]
+          if (!Array.isArray(rows)) continue
+          for (const row of rows) {
+            if (row !== null && typeof row === 'object' && JOB_LIVE[row.status] === true) return true
+          }
+        }
+        return false
+      }, [jobs.byAgent])
+      const hasWork = stripAgents.some(agent => agent.running === true) || jobsLive
+      // A hidden board wakes when its own tree starts running. Once no agent
+      // runs and no job is live its timers and polling stop at once, while a
+      // short settle window keeps the data layer live for trailing turn-end
+      // projections and cost updates before the board actually sleeps. A
+      // visible board is always awake, but its timers/polls still need work.
+      const shouldAwake = visibleNow || hasWork || (awake !== true && treeRunning === true)
+      useEffect(() => {
+        if (shouldAwake) {
+          if (awake !== true) setAwake(true)
+          return undefined
+        }
+        if (awake !== true) return undefined
+        if (typeof window.setTimeout !== 'function') {
+          setAwake(false)
+          return undefined
+        }
+        const timer = window.setTimeout(() => { setAwake(false) }, WORK_SETTLE_MS)
+        return () => { window.clearTimeout(timer) }
+      }, [awake, shouldAwake])
+
+      useEffect(() => {
+        if (awake !== true || hasWork !== true) return undefined
+        setNow(Date.now())
+        const timer = window.setInterval(() => { setNow(Date.now()) }, TICK_MS)
+        return () => { window.clearInterval(timer) }
+      }, [awake, hasWork])
 
       // Settled JobViews are dropped with their owner session, so the roster
       // alone cannot total the lifetime background time: fold each roster
       // change into the browser store. Live jobs are already counted up to
       // this moment, so the ticking clock does not need this effect.
       useEffect(() => {
+        if (awake !== true) return
         noteBackground(jobs.byAgent, Date.now())
-      }, [jobs.byAgent])
+      }, [awake, jobs.byAgent])
 
       /** The same rows, grouped by the status the task columns use. */
       const agentColumns = useMemo(() => {
-        const groups = AGENT_COLUMNS.map(column => ({ ...column, agents: [] }))
+        const order = settings.idleAgentsFirst === true
+          ? AGENT_COLUMNS
+          : AGENT_COLUMNS_PREVIOUS.map(key => AGENT_COLUMNS.find(column => column.key === key))
+        const groups = order.map(column => ({ ...column, agents: [] }))
         for (const agent of stripAgents) {
           const key = agent.running ? 'active' : agent.completed ? 'done' : 'idle'
-          const group = groups.find(candidate => candidate.key === key) ?? groups[groups.length - 1]
-          group.agents.push(agent)
+          const group = groups.find(candidate => candidate.key === key)
+          if (group !== undefined) group.agents.push(agent)
         }
         // The Lead is pinned on top of its own column, without a group head.
         // The rest follow the role/custom grouping when a switch is on; with
@@ -4866,7 +5114,7 @@ window.__ModuleLoader__.load({
         let durationKnown = false
         let backgroundMs
         let backgroundKnown = false
-        let tokens = 0
+        let tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cache: 0, total: 0 }
         let tokensKnown = false
         let hours = 0
         let hoursKnown = false
@@ -4883,7 +5131,14 @@ window.__ModuleLoader__.load({
           }
           if (stats.hasTokens) {
             tokensKnown = true
-            tokens += stats.tokens.total
+            tokens = {
+              input: tokens.input + stats.tokens.input,
+              output: tokens.output + stats.tokens.output,
+              cacheRead: tokens.cacheRead + stats.tokens.cacheRead,
+              cacheWrite: tokens.cacheWrite + stats.tokens.cacheWrite,
+              cache: tokens.cache + stats.tokens.cache,
+              total: tokens.total + stats.tokens.total,
+            }
           }
           if (stats.hours !== undefined) {
             hoursKnown = true
@@ -4957,10 +5212,16 @@ window.__ModuleLoader__.load({
       }, [costIds.join(','), agentIds.join(','), rootId, props.sessionId, services, readLimit])
 
       useEffect(() => {
+        if (awake !== true) return undefined
         pull(false)
+        return undefined
+      }, [awake, hasWork, pull])
+
+      useEffect(() => {
+        if (awake !== true || hasWork !== true) return undefined
         const timer = window.setInterval(() => { pull(false) }, REFRESH_MS)
         return () => { window.clearInterval(timer) }
-      }, [pull])
+      }, [awake, hasWork, pull])
 
       const refresh = useCallback(() => {
         setNow(Date.now())
@@ -5717,8 +5978,8 @@ window.__ModuleLoader__.load({
         }, h(AnimatedText, { text: formatSpan(totals.backgroundMs, t) })))
       }
       if (totals.tokens !== undefined) {
-        items.push(h(Chip, { key: 'tokens', icon: 'hash', title: t('metricTokens') },
-          h(AnimatedText, { text: formatTokens(totals.tokens) })))
+        items.push(h(Chip, { key: 'tokens', icon: 'hash', title: tokenBreakdown(totals.tokens, t) },
+          h(AnimatedText, { text: formatTokens(totals.tokens.total) })))
       }
       if (totals.hours !== undefined) {
         items.push(h(Chip, { key: 'hours', icon: 'gauge', title: t('metricAgentHours') },
@@ -5921,14 +6182,22 @@ window.__ModuleLoader__.load({
     function BoardTab(props) {
       const { t } = props
       const services = props.services ?? NO_SERVICES
+      // The tab hook answers whether this board is actually on screen: a
+      // background Session, a sibling tab selected in the same pane and a
+      // collapsed column all report `visible: false`. An older host without
+      // the hook keeps the board live, exactly as before.
+      const useTabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo : null
+      const tabInfo = useTabInfo === null ? undefined : useTabInfo()
+      const visible = tabInfo?.tab?.visible !== false
       // Panel scale is a view preference; the panel root below is the only
       // element it touches — the header action and the dialogs are elsewhere.
-      const [settings, updateSettings] = useViewSettings()
-      const model = useTeamModel(props, services)
+      const [settings, updateSettings] = useViewSettings(visible)
+      const model = useTeamModel(props, services, visible)
       const [selected, setSelected] = useState(null)
       const [inspectedAgent, setInspectedAgent] = useState(null)
-      // Reports are read from the owning agent's chat, not from the task
-      // record; they are cached per owner so reopening a task is instant.
+      // Reports are read from the owning agent's chat, one per task, not from
+      // the task record; they are cached per task so reopening a task is
+      // instant and two tasks of one agent never share the newest message.
       const [reports, setReports] = useState({})
       const reportRequests = useRef(new Set())
       // The owner line of a card lights its agent row while the pointer is on
@@ -5943,6 +6212,7 @@ window.__ModuleLoader__.load({
       const flipRects = useRef(new Map())
 
       useEffect(() => {
+        if (!visible) return undefined
         const node = rootRef.current
         if (node === null || typeof window.ResizeObserver !== 'function') return undefined
         const observer = new window.ResizeObserver(entries => {
@@ -5951,7 +6221,7 @@ window.__ModuleLoader__.load({
         })
         observer.observe(node)
         return () => { observer.disconnect() }
-      }, [])
+      }, [visible])
 
       // FLIP: a card that moved to another column or group glides from where
       // it was to where it is. A card that only shifted because a sibling
@@ -5960,6 +6230,7 @@ window.__ModuleLoader__.load({
       // no state. It no-ops when the harness has no real DOM, when the setting
       // is off or when the reader asked for reduced motion.
       useEffect(() => {
+        if (!visible) return
         const root = rootRef.current
         if (root === null || typeof root.querySelectorAll !== 'function') return
         if (typeof document === 'undefined' || typeof Element === 'undefined') return
@@ -6049,8 +6320,9 @@ window.__ModuleLoader__.load({
       // itself the first time it is seen that big. The headers already render
       // folded because the resolver reads the count, so nothing jumps here.
       useEffect(() => {
+        if (!visible) return
         noteAutoCollapse(model.rootId, groupCounts)
-      }, [groupCounts, model.rootId])
+      }, [visible, groupCounts, model.rootId])
 
       /** Re-render after a fold change; nothing here touches the board data. */
       const refreshView = useCallback(() => {
@@ -6079,39 +6351,52 @@ window.__ModuleLoader__.load({
         ? undefined
         : model.tasks.find(task => task.id === selected)
 
-      /** The owner whose final answer the dialog's Report tab reads. */
+      /** The task whose own report the dialog's Report tab reads. */
+      const reportTaskId = selectedTask === undefined ? undefined : selectedTask.id
+
+      /** The owner whose chat supplies that report. */
       const reportOwnerId = selectedTask !== undefined
         && typeof selectedTask.ownerId === 'string' && selectedTask.ownerId !== ''
         ? selectedTask.ownerId
         : undefined
 
-      // One read per owner per mount: the answer cannot change while the
+      // One read per task per mount: the answer cannot change while the
       // dialog is open in a way the viewer could follow cheaply, and the read
-      // is a one-shot snapshot rather than a subscription.
+      // is a one-shot snapshot rather than a subscription. The cache is keyed
+      // by task, because one owner can hold several tasks with different
+      // reports.
       useEffect(() => {
-        if (reportOwnerId === undefined) return
-        if (reportRequests.current.has(reportOwnerId)) return
-        reportRequests.current.add(reportOwnerId)
+        if (reportTaskId === undefined || reportOwnerId === undefined) return
+        if (reportRequests.current.has(reportTaskId)) return
+        reportRequests.current.add(reportTaskId)
         if (typeof services.loadAgentReport !== 'function') {
-          setReports(current => ({ ...current, [reportOwnerId]: { state: 'empty' } }))
+          setReports(current => ({ ...current, [reportTaskId]: { state: 'empty' } }))
           return
         }
-        setReports(current => (current[reportOwnerId] === undefined
-          ? { ...current, [reportOwnerId]: { state: 'loading' } }
+        setReports(current => (current[reportTaskId] === undefined
+          ? { ...current, [reportTaskId]: { state: 'loading' } }
           : current))
         Promise.resolve()
-          .then(() => services.loadAgentReport(reportOwnerId))
+          .then(() => services.loadAgentReport(reportOwnerId, reportTaskId))
           .then(text => {
             const ready = typeof text === 'string' && text.trim() !== ''
+            if (!ready) {
+              // A task is completed before its Turn writes the closing answer,
+              // and a never-opened chat may still be loading, so an empty read
+              // can simply be early. Forgetting the request lets the next open
+              // retry instead of caching the empty state for this mount.
+              reportRequests.current.delete(reportTaskId)
+            }
             setReports(current => ({
               ...current,
-              [reportOwnerId]: ready ? { state: 'ready', text } : { state: 'empty' },
+              [reportTaskId]: ready ? { state: 'ready', text } : { state: 'empty' },
             }))
           })
           .catch(() => {
-            setReports(current => ({ ...current, [reportOwnerId]: { state: 'empty' } }))
+            reportRequests.current.delete(reportTaskId)
+            setReports(current => ({ ...current, [reportTaskId]: { state: 'empty' } }))
           })
-      }, [reportOwnerId, services])
+      }, [reportOwnerId, reportTaskId, services])
 
       const countLabel = plural(t, model.tasks.length, ['tasksOne', 'tasksFew', 'tasksMany'])
       // Navigating away must not leave a dialog hanging over the new view.
@@ -6237,9 +6522,9 @@ window.__ModuleLoader__.load({
             timeline: model.timelines[selectedTask.id],
             agent: selectedTask.ownerId === undefined ? undefined : model.whoById[selectedTask.ownerId],
             stats: selectedTask.ownerId === undefined ? undefined : model.agentStats[selectedTask.ownerId],
-            report: reportOwnerId === undefined
+            report: reportTaskId === undefined
               ? undefined
-              : (reports[reportOwnerId] ?? { state: 'loading' }),
+              : (reports[reportTaskId] ?? { state: 'loading' }),
             t,
             tAgent,
             costState: model.costState,
@@ -6269,6 +6554,14 @@ window.__ModuleLoader__.load({
             onClose: () => { setInspectedAgent(null) },
           }))
     }
+
+    /**
+     * The registered board body. Memoising it keeps a parent layout render
+     * (dragging the panel width, for example) from redrawing a board whose
+     * props did not move; every store subscription inside the board still
+     * schedules its own update, so live data and visibility are unaffected.
+     */
+    const BoardTabView = typeof React.memo === 'function' ? React.memo(BoardTab) : BoardTab
 
     /**
      * How many visible tasks the ledger has a start or finish stamp for.
@@ -6408,8 +6701,8 @@ window.__ModuleLoader__.load({
       }, [onClose])
 
       // The dialog's two pages: the task's own facts (the default) and the
-      // owning subagent's final answer. The report is read by the board and
-      // handed in; this component only picks which page to draw.
+      // report its owning agent wrote for this task. The report is read by the
+      // board and handed in; this component only picks which page to draw.
       // The dialog scale is its own view preference: only the panel zooms, the
       // backdrop keeps its size and the dialog stays centred.
       const [viewSettings] = useViewSettings()
@@ -6763,8 +7056,7 @@ window.__ModuleLoader__.load({
           key: 'tokens',
           icon: 'hash',
           value: formatTokens(stats.tokens.total),
-          title: t('metricTokens') + ': ' + formatTokens(stats.tokens.input) + ' ' + t('tokensIn') + ', '
-            + formatTokens(stats.tokens.output) + ' ' + t('tokensOut'),
+          title: tokenBreakdown(stats.tokens, t),
         }))
       }
       if (stats.hours !== undefined) {
@@ -6794,12 +7086,13 @@ window.__ModuleLoader__.load({
      */
     function AgentMetrics({ stats, agent, costState, t }) {
       const value = stats ?? {}
-      const tokens = value.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+      const tokens = value.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cache: 0, total: 0 }
+      const cache = tokens.cache ?? num(tokens.cacheRead) + num(tokens.cacheWrite)
       const money = moneyOf(value.cost)
       const running = agent?.running === true
       const tokenSub = value.hasTokens
         ? t('tokensIn') + ' ' + formatTokens(tokens.input) + ' · ' + t('tokensOut') + ' ' + formatTokens(tokens.output)
-          + ' · ' + t('tokensCache') + ' ' + formatTokens(tokens.cacheRead + tokens.cacheWrite)
+          + ' · ' + t('tokensCache') + ' ' + formatTokens(cache)
         : t('agentNoData')
       const durationSub = value.durationMs === undefined
         ? t('agentNoData')
@@ -6833,7 +7126,8 @@ window.__ModuleLoader__.load({
         h(Metric, {
           icon: 'hash',
           label: t('metricTokens'),
-          value: value.hasTokens ? formatTokens(tokens.input + tokens.output) : '—',
+          title: value.hasTokens ? tokenBreakdown(tokens, t) : undefined,
+          value: value.hasTokens ? formatTokens(tokens.total) : '—',
           sub: tokenSub,
         }),
         h(Metric, {
@@ -7156,7 +7450,7 @@ window.__ModuleLoader__.load({
         const loadCosts = async (sessionIds) => {
           let service
           try {
-            service = ctx.get(COST_REMOTE)
+            service = ctx.get('remote')?.costMeter ?? ctx.get(COST_REMOTE)
           } catch {
             service = undefined
           }
@@ -7196,7 +7490,7 @@ window.__ModuleLoader__.load({
         const pluginLimit = async () => {
           try {
             const remote = ctx.get('remote')
-            const settings = remote?.settings ?? ctx.get('remote.settings')
+            const settings = remote?.settings ?? ctx.get('remote:settings')
             if (settings === null || settings === undefined || typeof settings.describe !== 'function') return undefined
             const answer = await settings.describe()
             if (answer === null || typeof answer !== 'object' || answer.ok !== true) return undefined
@@ -7288,13 +7582,16 @@ window.__ModuleLoader__.load({
         /**
          * The file resource address the workspace file provider parses. The
          * shipped builder exports no client helper, so the format is spelled
-         * here: `dsh-resource://file/session/<sessionId>/<path>`, every id and
-         * path segment component-encoded, `:` literal for a Windows drive.
+         * here: `dsh-resource://file/session/<sessionId>/<path>[?host=<hostId>]`,
+         * every id and path segment component-encoded, `:` literal for a
+         * Windows drive. The 0.4 provider expects the path to be absolute and
+         * carries a non-local execution host in the `host` query parameter.
          * @param sessionId - the session whose workspace root resolves the path.
-         * @param path - workspace-relative or absolute path, either separator.
+         * @param path - an absolute path, either separator.
+         * @param hostId - the selected execution host, or undefined for local.
          * @returns the resource address string.
          */
-        const fileAddress = (sessionId, path) => 'dsh-resource://file/session/'
+        const fileAddress = (sessionId, path, hostId) => 'dsh-resource://file/session/'
           + encodeURIComponent(sessionId)
           + '/'
           + String(path)
@@ -7303,6 +7600,114 @@ window.__ModuleLoader__.load({
             .split('/')
             .map(segment => encodeURIComponent(segment).replace(/%3A/gi, ':'))
             .join('/')
+          + (typeof hostId === 'string' && hostId !== '' ? '?host=' + encodeURIComponent(hostId) : '')
+
+        /**
+         * Read the working directory and selected execution host of one Session.
+         * An open binding carries the selected host; a list row is the fallback
+         * for a Session that this view does not retain.
+         * @param sessionId - the session whose workspace root owns the path.
+         * @returns `{ cwd, hostId }`; a field is undefined when it is unknown.
+         */
+        const workspaceOf = (sessionId) => {
+          let session
+          try {
+            const sessions = ctx.get('sessions')
+            session = sessions?.binding?.(sessionId)?.session
+          } catch {
+            session = undefined
+          }
+          const host = faceOf(sessionId, 'workingDirectoryHost')
+          if (host !== null && typeof host === 'object'
+            && typeof host.id === 'string' && host.id !== ''
+            && typeof host.cwd === 'string' && host.cwd !== '') {
+            return { cwd: host.cwd, hostId: host.id }
+          }
+          let cwd
+          try {
+            if (typeof session?.workingDirectory === 'function') cwd = session.workingDirectory()
+            if ((typeof cwd !== 'string' || cwd === '') && typeof session?.getSnapshot === 'function') {
+              cwd = session.getSnapshot()?.cwd
+            }
+          } catch {
+            cwd = undefined
+          }
+          if (typeof cwd !== 'string' || cwd === '') {
+            const projected = faceOf(sessionId, 'workingDirectory')
+            if (typeof projected === 'string' && projected !== '') cwd = projected
+          }
+          if (typeof cwd !== 'string' || cwd === '') {
+            try {
+              const state = listState()
+              const row = state?.byId?.[sessionId]
+              const projected = listProjection(state, sessionId, 'workingDirectory')
+              if (typeof projected === 'string' && projected !== '') cwd = projected
+              else if (typeof row?.cwd === 'string' && row.cwd !== '') cwd = row.cwd
+            } catch {
+              cwd = undefined
+            }
+          }
+          return { cwd: typeof cwd === 'string' && cwd !== '' ? cwd : undefined, hostId: undefined }
+        }
+
+        /**
+         * Whether a normalized path is absolute on any host the client serves.
+         * @param path - a path with separators normalized to `/`.
+         * @returns whether the path is absolute.
+         */
+        const isAbsolutePath = path => path.startsWith('/') || /^[A-Za-z]:\//.test(path)
+
+        /**
+         * Resolve a path against the Session's working directory. The 0.4
+         * Workspace Files API requires an absolute location on every call, so a
+         * relative path without a known directory has no location.
+         * @param cwd - the Session's local or execution-host working directory.
+         * @param path - the path to resolve, either separator.
+         * @returns the absolute path, or undefined when it cannot be resolved.
+         */
+        const absolutePathOf = (cwd, path) => {
+          const normalized = String(path).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+          if (isAbsolutePath(normalized)) return normalized
+          if (typeof cwd !== 'string' || cwd === '') return undefined
+          const base = cwd.replace(/\\/g, '/').replace(/\/+$/, '')
+          return base + '/' + normalized
+        }
+
+        /**
+         * Resolve one task path into the Workspace Files location object.
+         * @param sessionId - the session whose workspace owns the path.
+         * @param path - a workspace-relative or absolute path, either separator.
+         * @returns `{ location, folder }`, or undefined when no location can be named.
+         */
+        const resolveLocation = (sessionId, path) => {
+          if (typeof sessionId !== 'string' || sessionId === '') return undefined
+          if (typeof path !== 'string') return undefined
+          const normalized = path.trim().replace(/\\/g, '/')
+          if (normalized === '') return undefined
+          const folder = normalized.endsWith('/')
+          const target = folder ? normalized.replace(/\/+$/, '') : normalized
+          if (target === '') return undefined
+          const { cwd, hostId } = workspaceOf(sessionId)
+          const absolute = absolutePathOf(cwd, target)
+          if (absolute === undefined) return undefined
+          const location = hostId === undefined ? { path: absolute } : { path: absolute, hostId }
+          return { location, folder }
+        }
+
+        /**
+         * The workspace-files Remote, read through the remote service property
+         * so the namespace follows the Host's associated-service key.
+         * @returns the namespace, or undefined when the Remote is absent.
+         */
+        const workspaceFilesService = () => {
+          try {
+            const remote = ctx.get('remote')
+            const service = remote?.workspaceFiles ?? ctx.get('remote:workspaceFiles')
+            return service === null || service === undefined ? undefined : service
+          } catch {
+            return undefined
+          }
+        }
 
         /**
          * Whether one workspace path exists, for the links the board draws.
@@ -7315,7 +7720,8 @@ window.__ModuleLoader__.load({
          * absence is `undefined`: the caller then keeps its link, because a
          * viewer without the file API must not lose every link.
          * @param sessionId - the session whose workspace root owns the path.
-         * @param path - workspace-relative or absolute path, either separator.
+         * @param path - workspace-relative or absolute path, either separator;
+         *   relative paths resolve against the Session's working directory.
          * @param signal - optional abort signal from the caller.
          * @returns `true` when the file or folder exists, `false` when the
          *   Remote says it is missing, and `undefined` otherwise.
@@ -7325,29 +7731,14 @@ window.__ModuleLoader__.load({
             if (typeof sessionId !== 'string' || sessionId === '') return undefined
             if (typeof path !== 'string') return undefined
             if (signal !== undefined && signal !== null && signal.aborted === true) return undefined
-            const normalized = path.trim().replace(/\\/g, '/')
-            if (normalized === '') return undefined
-            let service
-            try {
-              service = ctx.get('remote.workspaceFiles')
-            } catch {
-              service = undefined
-            }
-            if (service === null || service === undefined) {
-              try {
-                const remote = ctx.get('remote')
-                service = remote?.workspaceFiles
-              } catch {
-                service = undefined
-              }
-            }
+            const resolved = resolveLocation(sessionId, path)
+            if (resolved === undefined) return undefined
+            const service = workspaceFilesService()
             if (service === null || service === undefined) return undefined
-            const folder = normalized.endsWith('/')
-            const target = folder ? normalized.replace(/\/+$/, '') : normalized
-            if (target === '') return undefined
+            const { location, folder } = resolved
             const method = folder ? 'list' : 'stat'
             if (typeof service[method] !== 'function') return undefined
-            const answer = await service[method](sessionId, target, signal)
+            const answer = await service[method](sessionId, location, signal)
             if (answer === null || typeof answer !== 'object') return undefined
             if (answer.ok === true) return true
             const code = answer.error?.code
@@ -7356,7 +7747,7 @@ window.__ModuleLoader__.load({
               // file miss is only final for a trailing-slash folder; for a
               // bare path, a successful listing proves the folder exists.
               if (folder || typeof service.list !== 'function') return false
-              const listing = await service.list(sessionId, target, signal)
+              const listing = await service.list(sessionId, location, signal)
               if (listing === null || typeof listing !== 'object') return undefined
               if (listing.ok === true) return true
               if (listing.error?.code === 'workspace-file/not-found') return false
@@ -7381,9 +7772,11 @@ window.__ModuleLoader__.load({
         /**
          * Open one write scope of a task in the workspace. A file opens the
          * shipped file resource; a folder opens the Files page, because that
-         * page accepts no path. Navigation is best-effort: a missing sidebar
-         * or a resource the installed types cannot open falls back to the
-         * Files page and never throws into the read-only board.
+         * page accepts no path. The 0.4 file address requires an absolute path
+         * and carries the selected execution host, so a relative scope resolves
+         * against the Session's working directory first. Navigation is
+         * best-effort: a missing sidebar, directory or address falls back to
+         * the Files page and never throws into the read-only board.
          * @param sessionId - the session whose workspace root owns the path.
          * @param path - the task's write scope.
          * @returns nothing.
@@ -7406,10 +7799,15 @@ window.__ModuleLoader__.load({
             openFilesTab()
             return
           }
+          const resolved = resolveLocation(sessionId, path)
+          if (resolved === undefined) {
+            openFilesTab()
+            return
+          }
           try {
             const sidebar = ctx.get('sidebarRight')
             if (sidebar !== null && sidebar !== undefined && typeof sidebar.openResource === 'function') {
-              sidebar.openResource(fileAddress(sessionId, path))
+              sidebar.openResource(fileAddress(sessionId, resolved.location.path, resolved.location.hostId))
               return
             }
           } catch {
@@ -7479,34 +7877,70 @@ window.__ModuleLoader__.load({
         })()
 
         /**
-         * The final answer inside one Chat snapshot: the last non-empty
-         * Assistant text row, in anchor order. Assistant rows are
-         * `kind: 'assistant-step'` and their prose is the `text` blocks; the
-         * last one is the answer the turn closed with. The navigation preview
-         * is deliberately not used — it is bounded and loses the answer.
+         * The prose of one Assistant row: its `text` blocks joined in order.
+         * Reasoning and tool-call blocks are not part of a written report.
+         * @param row - one Chat row.
+         * @returns the trimmed text; '' when the row carries none.
+         */
+        const answerTextOf = (row) => {
+          const blocks = row?.data?.blocks
+          if (!Array.isArray(blocks)) return ''
+          return blocks
+            .filter(block => block !== null && typeof block === 'object'
+              && block.kind === 'text' && typeof block.text === 'string')
+            .map(block => block.text)
+            .join('')
+            .trim()
+        }
+
+        /**
+         * Read the materialized rows of one Chat snapshot, without throwing.
+         * A hidden row is included: folded process output still carries the
+         * answer and the tool calls.
+         * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
+         * @returns the rows; [] when the snapshot is absent or unreadable.
+         */
+        const chatRowsOf = (snapshot) => {
+          const store = snapshot?.nodes
+          if (store === null || store === undefined || typeof store.values !== 'function') return []
+          try {
+            return Array.from(store.values())
+          } catch {
+            return []
+          }
+        }
+
+        /**
+         * The Turn one Chat row belongs to. A settled Tool result drops the
+         * Turn from its payload, so the row's engine-owned Location carries it;
+         * Assistant rows and running Tool calls also publish it in their data.
+         * @param row - one Chat row.
+         * @returns the Turn number, or undefined when the row has none.
+         */
+        const turnOfRow = (row) => {
+          const data = row?.data
+          if (typeof data?.turn === 'number') return data.turn
+          if (typeof data?.root?.turn === 'number') return data.root.turn
+          const location = row?.location
+          if (location !== null && typeof location === 'object') {
+            if (location.kind === 'step' && typeof location.turn?.turn === 'number') return location.turn.turn
+            if (location.kind === 'turn' && typeof location.turn?.turn === 'number') return location.turn.turn
+          }
+          return undefined
+        }
+
+        /**
+         * The last non-empty Assistant text row of a snapshot, in anchor order.
+         * The navigation preview is deliberately not used — it is bounded and
+         * loses the answer.
          * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
          * @returns the trimmed answer text, or undefined when there is none.
          */
         const finalAnswerOf = (snapshot) => {
-          const store = snapshot?.nodes
-          if (store === null || store === undefined || typeof store.values !== 'function') return undefined
-          let rows
-          try {
-            rows = Array.from(store.values())
-          } catch {
-            return undefined
-          }
           const answers = []
-          for (const row of rows) {
-            if (row === null || row === undefined || row.kind !== 'assistant-step') continue
-            const blocks = row.data?.blocks
-            if (!Array.isArray(blocks)) continue
-            const text = blocks
-              .filter(block => block !== null && typeof block === 'object'
-                && block.kind === 'text' && typeof block.text === 'string')
-              .map(block => block.text)
-              .join('')
-              .trim()
+          for (const row of chatRowsOf(snapshot)) {
+            if (row === null || row === undefined || row.kind !== CHAT_ASSISTANT_KIND) continue
+            const text = answerTextOf(row)
             if (text === '') continue
             answers.push({ anchor: num(row.anchorSeq), text })
           }
@@ -7516,34 +7950,123 @@ window.__ModuleLoader__.load({
         }
 
         /**
-         * The final answer inside one Chat target, read without throwing.
+         * The Turn in which one task was completed, read from the owning
+         * agent's own chat.
+         *
+         * A Task record carries no report, so the shipped Team tool is the only
+         * durable link between a task and what its owner wrote: the completion
+         * is a `team_task_update` call whose arguments name the task id and the
+         * `complete` action, and that call belongs to exactly one Turn. The
+         * newest matching call wins, so a reopened and completed again task
+         * reports its last run.
+         * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
+         * @param taskId - the Team task id.
+         * @returns the Turn number, or undefined when that call is outside the
+         *   loaded history window (the page is bounded, so an old task can
+         *   have left it).
+         */
+        const completionTurnOf = (snapshot, taskId) => {
+          if (typeof taskId !== 'string' || taskId === '') return undefined
+          let found
+          for (const row of chatRowsOf(snapshot)) {
+            if (row === null || typeof row !== 'object' || row.kind !== CHAT_TOOL_KIND) continue
+            const root = row.data?.root
+            if (root === null || typeof root !== 'object') continue
+            const raw = typeof root.call?.argsRaw === 'string' && root.call.argsRaw !== ''
+              ? root.call.argsRaw
+              : (typeof root.argsRaw === 'string' ? root.argsRaw : '')
+            if (raw === '') continue
+            let args
+            try {
+              args = JSON.parse(raw)
+            } catch {
+              continue
+            }
+            if (args === null || typeof args !== 'object') continue
+            if (args.action !== TASK_COMPLETE_ACTION || args.task_id !== taskId) continue
+            const turn = turnOfRow(row)
+            if (turn === undefined) continue
+            const anchor = num(row.anchorSeq)
+            if (found === undefined || anchor >= found.anchor) found = { anchor, turn }
+          }
+          return found?.turn
+        }
+
+        /**
+         * The closing answer of one Turn: the last non-empty Assistant text row
+         * of that Turn, in anchor order. That is the message the agent wrote as
+         * the report for the work it finished in the Turn.
+         * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
+         * @param turn - the Turn number.
+         * @returns the trimmed answer text, or undefined when the Turn has none.
+         */
+        const turnAnswerOf = (snapshot, turn) => {
+          const answers = []
+          for (const row of chatRowsOf(snapshot)) {
+            if (row === null || row === undefined || row.kind !== CHAT_ASSISTANT_KIND) continue
+            if (turnOfRow(row) !== turn) continue
+            const text = answerTextOf(row)
+            if (text === '') continue
+            answers.push({ anchor: num(row.anchorSeq), text })
+          }
+          if (answers.length === 0) return undefined
+          answers.sort((left, right) => left.anchor - right.anchor)
+          return answers[answers.length - 1].text
+        }
+
+        /**
+         * The report one task owns. A task whose completion call is in the
+         * loaded chat window reports that Turn's closing answer and only it, so
+         * several tasks of one agent each get their own message instead of the
+         * agent's newest one; a Turn that produced no text reports nothing
+         * rather than another task's answer. When the completion call has left
+         * the bounded history page, the agent's latest answer is the only
+         * evidence left, so the board keeps showing it.
+         * @param snapshot - a ChatSnapshot from `uiConversation.target('chat')`.
+         * @param taskId - the Team task id.
+         * @returns the trimmed report text, or undefined.
+         */
+        const taskAnswerOf = (snapshot, taskId) => {
+          const turn = completionTurnOf(snapshot, taskId)
+          if (turn === undefined) return finalAnswerOf(snapshot)
+          return turnAnswerOf(snapshot, turn)
+        }
+
+        /**
+         * The answer inside one Chat target, read without throwing.
          * @param chat - the Chat target source from `assembly.target('chat')`.
+         * @param taskId - the Team task id whose report is wanted, or undefined
+         *   for the agent's latest answer.
          * @returns the answer text, or undefined when the target is absent,
          *   unreadable or still empty.
          */
-        const chatAnswerOf = (chat) => {
+        const chatAnswerOf = (chat, taskId) => {
           try {
-            return finalAnswerOf(chat?.getSnapshot?.())
+            const snapshot = chat?.getSnapshot?.()
+            return taskId === undefined ? finalAnswerOf(snapshot) : taskAnswerOf(snapshot, taskId)
           } catch {
             return undefined
           }
         }
 
         /**
-         * Wait for one Chat target to publish a non-empty answer.
+         * Wait for one Chat target to publish a non-empty answer for the
+         * requested task.
          *
          * Retaining a never-opened agent starts its history opening in the
          * background, so the first synchronous snapshot is empty. Subscribing
          * to the target activates its view builder and wakes the caller on the
          * first conversation publication; the caller therefore settles on the
-         * first answer, the initial open's failure, or the bounded timeout. The
-         * wait is one-shot and never rejects; the caller releases the retained
-         * reference in its own `finally`.
+         * first answer this task owns, the initial open's failure, or the
+         * bounded timeout. The wait is one-shot and never rejects; the caller
+         * releases the retained reference in its own `finally`.
          * @param chat - the Chat target source.
          * @param reference - the retained Session reference; its `ready` may fail.
+         * @param taskId - the Team task id whose report is wanted, or undefined
+         *   for the agent's latest answer.
          * @returns the answer text, or undefined.
          */
-        const waitForChatAnswer = (chat, reference) => new Promise(resolve => {
+        const waitForChatAnswer = (chat, reference, taskId) => new Promise(resolve => {
           let settled = false
           let off
           let timer
@@ -7559,7 +8082,7 @@ window.__ModuleLoader__.load({
             resolve(value)
           }
           const read = () => {
-            const answer = chatAnswerOf(chat)
+            const answer = chatAnswerOf(chat, taskId)
             if (answer !== undefined) finish(answer)
             return answer
           }
@@ -7582,7 +8105,7 @@ window.__ModuleLoader__.load({
           // A builder may fill synchronously inside subscribe.
           if (read() !== undefined) return
           if (typeof setTimeout === 'function') {
-            timer = setTimeout(() => { finish(chatAnswerOf(chat)) }, REPORT_WAIT_MS)
+            timer = setTimeout(() => { finish(chatAnswerOf(chat, taskId)) }, REPORT_WAIT_MS)
           }
           const ready = reference === undefined || reference === null ? undefined : reference.ready
           if (ready !== null && typeof ready === 'object' && typeof ready.then === 'function') {
@@ -7597,19 +8120,24 @@ window.__ModuleLoader__.load({
         })
 
         /**
-         * Read a subagent's final answer from its chat, without opening a tab.
+         * Read one task's report from its owner's chat, without opening a tab.
+         *
          * The task record carries no report, so the answer is read from the
-         * live conversation: retain the session, resolve its Chat target, read
-         * the snapshot once, and — because a never-opened session's history is
-         * still opening, so that first snapshot is empty — wait briefly for the
-         * target to publish its first non-empty answer. The retained reference
-         * is released in `finally`. A missing service, an unopened session, an
+         * live conversation: retain the session, resolve its Chat target, and
+         * pick the closing answer of the Turn that completed this task. That
+         * link is what keeps two tasks of one agent from sharing the agent's
+         * newest message. A never-opened session's history is still opening, so
+         * the first snapshot is empty; the read then waits briefly for the
+         * target to publish an answer for this task. The retained reference is
+         * released in `finally`. A missing service, an unopened session, an
          * open that fails or a timeout resolves to undefined rather than
          * rejecting, so the dialog shows its empty state.
          * @param agentId - the owner session id.
-         * @returns the final answer text, or undefined.
+         * @param taskId - the Team task id whose report is wanted; omitted only
+         *   asks for the agent's latest answer.
+         * @returns the report text, or undefined.
          */
-        const loadAgentReport = async (agentId) => {
+        const loadAgentReport = async (agentId, taskId) => {
           let reference
           try {
             if (typeof agentId !== 'string' || agentId === '') return undefined
@@ -7619,8 +8147,14 @@ window.__ModuleLoader__.load({
               ? sessions.subagentAddress(agentId)
               : undefined
             // A Lead owner has no subagent address, but its identity is a
-            // valid retain target too.
-            reference = sessions.retain(address ?? agentId, { source: 'agent-team-viewer' })
+            // valid retain target too. The Conversation binding folds the
+            // event window only while some reference retains its
+            // `conversation` facet; without it the Chat target stays empty
+            // even after the history has fully opened.
+            reference = sessions.retain(address ?? agentId, {
+              source: 'agent-team-viewer',
+              facets: { conversation: true },
+            })
             const binding = reference?.binding
             if (binding === null || binding === undefined) return undefined
             const conversation = ctx.get('uiConversation')
@@ -7630,10 +8164,10 @@ window.__ModuleLoader__.load({
             if (assembly === null || assembly === undefined || typeof assembly.target !== 'function') return undefined
             const chat = assembly.target('chat')
             if (chat === null || chat === undefined || typeof chat.getSnapshot !== 'function') return undefined
-            const immediate = chatAnswerOf(chat)
+            const immediate = chatAnswerOf(chat, taskId)
             if (immediate !== undefined) return immediate
             if (typeof chat.subscribe !== 'function') return undefined
-            return await waitForChatAnswer(chat, reference)
+            return await waitForChatAnswer(chat, reference, taskId)
           } catch {
             // The report is optional context; a failure is an empty tab.
             return undefined
@@ -7873,7 +8407,7 @@ window.__ModuleLoader__.load({
             key: TAB_ID,
             locale: NS,
             inject: (sessionId) => ({ sessionId, services }),
-          }, BoardTab)), 'agent-team-viewer: board')
+          }, BoardTabView)), 'agent-team-viewer: board')
 
           // The chip's own title seat: `title()` is captured when the tab
           // opens, and only this registration follows a language change.
@@ -7905,6 +8439,17 @@ window.__ModuleLoader__.load({
           inject: () => ({}),
         }, SettingsSection))
 
+        // The same view settings page on the plugin's own page in Plugins.
+        // The plug-in manager renders `plugins.bundle.config` between the
+        // bundle's description and its rows, keyed by the package name; the
+        // page supplies the `view` prop, which the settings page does not need.
+        ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+          name: 'plugins.bundle.config',
+          key: PACKAGE_NAME,
+          locale: NS,
+          inject: () => ({}),
+        }, SettingsSection))
+
         // The Settings navigation row carries the same mark as the board tab
         // instead of the settings shell's generic gear; the shared id pairs
         // this icon with the section above.
@@ -7916,36 +8461,10 @@ window.__ModuleLoader__.load({
         }, KanbanArtwork))
 
         // The task record keeps no timestamps, so the elapsed labels come from
-        // watching the board. This watcher runs for as long as the page does,
-        // which is what lets a task that started before the panel was opened
-        // still show a start time.
-        ctx.inject(['sessions'], (scope) => {
-          scope.effect(() => {
-            const collect = () => {
-              try {
-                const state = scope.sessions.list.getSnapshot()
-                const bundles = state?.projectionsBySession ?? {}
-                const seen = []
-                for (const id of Object.keys(bundles)) {
-                  const team = listProjection(state, id, TEAM_PROJECTION)
-                  if (Array.isArray(team?.tasks)) {
-                    for (const task of team.tasks) seen.push(task)
-                  }
-                }
-                if (seen.length > 0) noteObservations(seen)
-              } catch {
-                // A snapshot without the projection is the normal first state.
-              }
-            }
-            collect()
-            const off = typeof scope.sessions.list.subscribe === 'function' ? scope.sessions.list.subscribe(collect) : undefined
-            const timer = window.setInterval(collect, REFRESH_MS)
-            return () => {
-              if (typeof off === 'function') off()
-              window.clearInterval(timer)
-            }
-          }, 'agent-team-viewer: observation watcher')
-        })
+        // the visible board watching its own tasks (see useTeamModel). There is
+        // deliberately no page-wide watcher here: opening DSH must not scan the
+        // tasks of every Session, and a board in a Session the user has not
+        // selected must not do any work until that Session is shown.
       },
     }
   },

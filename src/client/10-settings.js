@@ -32,10 +32,11 @@
      * Subagents menu's, and the model line is opt-in. `showModelProvider`,
      * `showModelName` and `showModelEffort` pick the parts of that line; the
      * provider stays off by default.
-     * @type {{ autoRoleGroups: boolean, customGroups: boolean, customGroupsText: string, taskCustomGroups: boolean, taskCustomGroupsText: string, sort: string, animateCards: boolean, animationMs: number, animateText: boolean, uiScale: number, dialogScale: number, showAgentModel: boolean, showModelProvider: boolean, showModelName: boolean, showModelEffort: boolean }}
+     * @type {{ autoRoleGroups: boolean, idleAgentsFirst: boolean, customGroups: boolean, customGroupsText: string, taskCustomGroups: boolean, taskCustomGroupsText: string, sort: string, animateCards: boolean, animationMs: number, animateText: boolean, uiScale: number, dialogScale: number, showAgentModel: boolean, showModelProvider: boolean, showModelName: boolean, showModelEffort: boolean }}
      */
     const VIEW_SETTINGS_DEFAULTS = {
       autoRoleGroups: true,
+      idleAgentsFirst: true,
       customGroups: false,
       customGroupsText: '',
       taskCustomGroups: false,
@@ -84,6 +85,7 @@
       const sort = VIEW_SORTS.includes(read('sort')) ? read('sort') : VIEW_SETTINGS_DEFAULTS.sort
       return {
         autoRoleGroups: boolean(read('autoRoleGroups'), VIEW_SETTINGS_DEFAULTS.autoRoleGroups),
+        idleAgentsFirst: boolean(read('idleAgentsFirst'), VIEW_SETTINGS_DEFAULTS.idleAgentsFirst),
         customGroups: boolean(read('customGroups'), VIEW_SETTINGS_DEFAULTS.customGroups),
         customGroupsText: typeof read('customGroupsText') === 'string'
           ? read('customGroupsText')
@@ -182,11 +184,22 @@
 
     /**
      * The view settings and a writer, as a hook.
+     *
+     * A hidden board pauses its subscription to the browser-local store: an
+     * edit made on the settings page must not re-render every background
+     * board. Returning to the board re-reads the live value, so a changed
+     * preference still lands on the first render after the return.
+     * @param active - whether the calling board is on screen; defaults to true
+     *   so settings pages and older hosts keep the always-live subscription.
      * @returns `[settings, update]`, where `update(patch)` writes one change.
      */
-    function useViewSettings() {
+    function useViewSettings(active = true) {
       const [settings, setSettings] = useState(() => VIEW_SETTINGS.value)
-      useEffect(() => subscribeViewSettings(() => { setSettings(VIEW_SETTINGS.value) }), [])
+      useEffect(() => {
+        if (active !== true) return undefined
+        setSettings(VIEW_SETTINGS.value)
+        return subscribeViewSettings(() => { setSettings(VIEW_SETTINGS.value) })
+      }, [active])
       const update = useCallback(patch => { writeViewSettings(patch) }, [])
       return [settings, update]
     }
@@ -405,6 +418,7 @@
             VIEW_SCALE_MIN, VIEW_SCALE_MAX, VIEW_SCALE_STEP, formatScale)),
 
         h(SettingsGroup, { title: t('agentsHeading'), icon: 'users' },
+          switchRow('idleAgentsFirst', t('setIdleAgentsFirst'), t('setIdleAgentsFirstHint')),
           switchRow('showAgentModel', t('setShowAgentModel'), t('setShowAgentModelHint')),
           switchRow('showModelProvider', t('setShowModelProvider'), t('setShowModelProviderHint'), false,
             settings.showAgentModel !== true),
