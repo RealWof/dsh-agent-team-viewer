@@ -4,6 +4,14 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The board now waits for the optional cost-meter Remote namespace to mount and refreshes its
+  figures when it appears, so cost totals work again on DSH 0.4 even when the board opens before
+  the cost-meter client finishes installing its Remote descriptors.
+
 ## [0.2.1] - 2026-12-27
 
 ### Added

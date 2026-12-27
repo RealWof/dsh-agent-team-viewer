@@ -91,6 +91,22 @@
         }
 
         /**
+         * Listeners woken when the optional cost-meter namespace appears or is
+         * withdrawn. DSH 0.4 mounts a third-party Remote only when its client
+         * plugin installs descriptors, which can happen after the board mounts.
+         */
+        const costWaiters = new Set()
+        const notifyCostWaiters = () => {
+          for (const listener of costWaiters) {
+            try {
+              listener()
+            } catch {
+              // One board listener must not keep the others from waking.
+            }
+          }
+        }
+
+        /**
          * Load the API money figures of the given sessions from cost-meter,
          * when that plugin is installed. Its ledger is USD; `apiCost` is the
          * real-money part and `cost` the plan-inclusive equivalent.
@@ -100,7 +116,7 @@
         const loadCosts = async (sessionIds) => {
           let service
           try {
-            service = ctx.get('remote')?.costMeter ?? ctx.get(COST_REMOTE)
+            service = ctx.get(COST_REMOTE) ?? ctx.get('remote')?.costMeter
           } catch {
             service = undefined
           }
@@ -127,6 +143,17 @@
             }
           }
           return answered ? map : null
+        }
+
+        /**
+         * Subscribe to availability changes of the optional cost-meter Remote.
+         * @param listener - called when the namespace appears or is withdrawn.
+         * @returns the unsubscribe function.
+         */
+        const subscribeCosts = (listener) => {
+          if (typeof listener !== 'function') return () => {}
+          costWaiters.add(listener)
+          return () => { costWaiters.delete(listener) }
         }
 
         /**
@@ -1009,6 +1036,7 @@
           faceOf,
           refreshProjections,
           loadCosts,
+          subscribeCosts,
           pluginLimit,
           listState,
           subscribeList,
@@ -1023,6 +1051,14 @@
           subscribeSessionErrors,
           agentLabel,
         }
+
+        // Waiting for the namespace is a soft dependency: the board renders
+        // without cost-meter, and a board already mounted is woken when the
+        // namespace appears or disappears.
+        ctx.inject(['remote:costMeter'], (scope) => {
+          notifyCostWaiters()
+          scope.effect(() => () => { notifyCostWaiters() }, 'agent-team-viewer: cost service')
+        })
 
         /** Open the board tab; a missing right sidebar must not break the click. */
         const openBoard = () => {

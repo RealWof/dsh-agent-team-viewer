@@ -140,6 +140,7 @@ check(typeof plugin.apply === 'function', 'the plugin has no apply()')
 
 const registrations = []
 const injected = []
+const injectCalls = []
 const effects = []
 let tabDefinition
 let tabBody
@@ -220,6 +221,7 @@ const ctx = {
   },
   inject: (names, callback) => {
     injected.push(names.join(','))
+    injectCalls.push({ names, callback })
     return callback(scope)
   },
   slots: {
@@ -306,6 +308,7 @@ check(titleSeat?.key === 'dsh-agent-team-viewer', 'the live tab-title seat was n
 check(actionRegistration !== undefined, 'the header action was not registered')
 check(actionRegistration?.order === 8, 'the header action must sit left of Subagents (order 10)')
 check(injected.includes('sidebarRight,sidebarRightTabs'), 'the sidebar services were not injected')
+check(injected.includes('remote:costMeter'), 'the board does not wait for the optional cost-meter namespace')
 check(settingsRegistration !== undefined, 'the Settings section was not registered')
 check(settingsRegistration?.id === 'agent-team-viewer', 'the Settings section id is wrong')
 check(settingsRegistration?.order === 80, 'the Settings section is not in the expected order')
@@ -334,6 +337,7 @@ check(typeof boardServices?.loadAgentReport === 'function', 'the board has no ag
 check(typeof boardServices?.openFileLink === 'function', 'the board has no write-scope opener')
 check(typeof boardServices?.loadSessionError === 'function', 'the board has no session-error reader')
 check(typeof boardServices?.subscribeSessionErrors === 'function', 'the board has no live session-error subscription')
+check(typeof boardServices?.subscribeCosts === 'function', 'the board has no cost-service availability subscription')
 
 /* --- Session errors: durable turn/end, bounded open wait, release ------- */
 
@@ -577,8 +581,8 @@ check(locationPath(pathCalls[pathCalls.length - 1]) === 'C:/repo/src/a.ts'
   && locationHost(pathCalls[pathCalls.length - 1]) === undefined,
 'a Windows path did not join the working directory: ' + JSON.stringify(pathCalls[pathCalls.length - 1]))
 
-// The optional remote namespaces are read through the remote service property
-// (and the associated colon key when that property is absent).
+// The optional remote namespaces are read through the associated colon key,
+// with the remote service property kept as a fallback.
 const costRemote = {
   getSessionCost: async () => ({ ok: true, value: { own: { cost: 1.5, apiCost: 0.5 }, found: true } }),
 }
@@ -597,8 +601,20 @@ ctxGet = name => (name === 'remote:costMeter'
   ? costRemote
   : (name === 'remote:settings' ? settingsRemote : undefined))
 check((await boardServices.loadCosts(['session-a']))?.['session-a']?.equivalentUsd === 1.5,
-  'the cost remote does not fall back to its associated colon key')
-check(await boardServices.pluginLimit() === 5, 'the settings remote does not fall back to its associated colon key')
+  'the cost remote does not read its associated colon key')
+check(await boardServices.pluginLimit() === 5, 'the settings remote does not read its associated colon key')
+
+// DSH 0.4 mounts a third-party Remote namespace only after its client plugin
+// installs descriptors. A board already mounted is woken when it appears and
+// is not woken after it unsubscribes.
+let costWake = 0
+const stopCostWake = boardServices.subscribeCosts(() => { costWake += 1 })
+const costInject = injectCalls.find(call => call.names.includes('remote:costMeter'))
+costInject?.callback(scope)
+check(costWake === 1, 'the board was not woken when the cost-meter namespace mounted')
+stopCostWake()
+costInject?.callback(scope)
+check(costWake === 1, 'an unsubscribed cost listener was woken')
 ctxGet = () => undefined
 check(await boardServices.checkLocalPath('root', 'src/client', undefined) === undefined,
   'the checker reports a verdict without the workspace-files Remote')
