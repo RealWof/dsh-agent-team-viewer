@@ -19,7 +19,7 @@ output tail or stop switch — strictly worse, and it would widen this plugin fr
 renders **attribution only**. If a feature needs the terminal, the answer is "open the Jobs popover",
 not "add it here".
 
-## The client contract (verified against 0.2.2-rc.5)
+## The client contract (verified against 0.4.0-rc.1)
 
 `JobView` (`@deepseek-ai/dsh-jobs/src/view.ts`) is the only shape a browser client sees:
 

@@ -157,9 +157,9 @@ let reg
 const listState = {
   ids: ['root', 'session-a', 'session-b'],
   byId: {
-    root: { id: 'root', running: true, updatedAt: 0 },
-    'session-a': { id: 'session-a', parentId: 'root', running: true, updatedAt: 0 },
-    'session-b': { id: 'session-b', parentId: 'root', running: false, updatedAt: 0 },
+    root: { id: 'root', running: true, updatedAt: 0, cwd: '/work/repo' },
+    'session-a': { id: 'session-a', parentId: 'root', running: true, updatedAt: 0, cwd: '/work/repo' },
+    'session-b': { id: 'session-b', parentId: 'root', running: false, updatedAt: 0, cwd: '/work/repo' },
   },
   phase: 'ready',
   projectionsBySession: {
@@ -459,40 +459,59 @@ check(typeof boardServices.subscribeSessionErrors(() => {}) === 'function',
   'the live error subscription is not a no-op without a Remote')
 
 /* The local-path checker: folders use `list`, files use `stat`, and a file
-   miss falls back to `list` because an API may not classify a directory. */
+   miss falls back to `list` because an API may not classify a directory. The
+   0.4 Workspace Files API takes a location object with an absolute path and
+   optional execution host, so relative task scopes resolve against the
+   Session's working directory first. */
 const pathCalls = []
 const fakeWorkspaceFiles = {
-  stat: async (sessionId, path) => {
-    pathCalls.push(['stat', sessionId, path])
-    if (path === 'gone.js' || path === 'plainfolder' || path === 'listerr') {
+  stat: async (sessionId, location) => {
+    pathCalls.push(['stat', sessionId, location])
+    const p = location?.path
+    if (typeof location !== 'object' || location === null || typeof p !== 'string') {
+      return { ok: false, error: { code: 'gateway/bad-request' } }
+    }
+    if (p.endsWith('/gone.js') || p.endsWith('/plainfolder') || p.endsWith('/listerr')) {
       return { ok: false, error: { code: 'workspace-file/not-found' } }
     }
-    if (path === 'dir') {
+    if (p.endsWith('/dir')) {
       return { ok: false, error: { code: 'workspace-file/not-regular-file', details: { kind: 'directory' } } }
     }
-    if (path === 'weird') return { ok: false, error: { code: 'gateway/bad-request' } }
-    return { ok: true, value: { absolutePath: path } }
+    if (p.endsWith('/weird')) return { ok: false, error: { code: 'gateway/bad-request' } }
+    return { ok: true, value: { absolutePath: p } }
   },
-  list: async (sessionId, path) => {
-    pathCalls.push(['list', sessionId, path])
-    if (path === 'nodir' || path === 'gone.js') return { ok: false, error: { code: 'workspace-file/not-found' } }
-    if (path === 'listerr') return { ok: false, error: { code: 'gateway/bad-request' } }
+  list: async (sessionId, location) => {
+    pathCalls.push(['list', sessionId, location])
+    const p = location?.path
+    if (typeof location !== 'object' || location === null || typeof p !== 'string') {
+      return { ok: false, error: { code: 'gateway/bad-request' } }
+    }
+    if (p.endsWith('/nodir') || p.endsWith('/gone.js')) return { ok: false, error: { code: 'workspace-file/not-found' } }
+    if (p.endsWith('/listerr')) return { ok: false, error: { code: 'gateway/bad-request' } }
     return { ok: true, value: { entries: [], truncated: false } }
   },
 }
+const locationPath = call => call?.[2]?.path
+const locationHost = call => call?.[2]?.hostId
+const sessionsService = {
+  list: { getSnapshot: () => listState, subscribe: () => () => {} },
+  binding: () => undefined,
+}
 ctxGet = name => {
-  if (name === 'remote.workspaceFiles') return fakeWorkspaceFiles
   if (name === 'remote') return { workspaceFiles: fakeWorkspaceFiles }
+  if (name === 'remote:workspaceFiles') return fakeWorkspaceFiles
+  if (name === 'sessions') return sessionsService
   return undefined
 }
 check(typeof boardServices?.checkLocalPath === 'function', 'the board has no local-path checker')
 check(await boardServices.checkLocalPath('root', 'src\\client\\', undefined) === true,
   'an existing folder is not reported as present')
-check(pathCalls[0]?.[0] === 'list' && pathCalls[0]?.[1] === 'root' && pathCalls[0]?.[2] === 'src/client',
+check(pathCalls[0]?.[0] === 'list' && pathCalls[0]?.[1] === 'root'
+  && locationPath(pathCalls[0]) === '/work/repo/src/client' && locationHost(pathCalls[0]) === undefined,
   'a folder path did not delegate to the workspace list, got: ' + JSON.stringify(pathCalls[0]))
 check(await boardServices.checkLocalPath('root', 'src\\client\\10-settings.js', undefined) === true,
   'an existing file is not reported as present')
-check(pathCalls[1]?.[0] === 'stat' && pathCalls[1]?.[2] === 'src/client/10-settings.js',
+check(pathCalls[1]?.[0] === 'stat' && locationPath(pathCalls[1]) === '/work/repo/src/client/10-settings.js',
   'a file path did not delegate to stat with a normalized path: ' + JSON.stringify(pathCalls[1]))
 check(await boardServices.checkLocalPath('root', 'gone.js', undefined) === false,
   'a not-found answer is not reported as missing')
@@ -505,9 +524,9 @@ check(await boardServices.checkLocalPath('root', 'weird', undefined) === undefin
 check(await boardServices.checkLocalPath('root', 'plainfolder', undefined) === true,
   'a folder a file stat calls not-found is not confirmed through list')
 check(pathCalls[pathCalls.length - 2]?.[0] === 'stat'
-  && pathCalls[pathCalls.length - 2]?.[2] === 'plainfolder'
+  && locationPath(pathCalls[pathCalls.length - 2]) === '/work/repo/plainfolder'
   && pathCalls[pathCalls.length - 1]?.[0] === 'list'
-  && pathCalls[pathCalls.length - 1]?.[2] === 'plainfolder',
+  && locationPath(pathCalls[pathCalls.length - 1]) === '/work/repo/plainfolder',
 'a stat miss did not fall back to the workspace list for the same path: '
   + JSON.stringify(pathCalls.slice(-2)))
 check(await boardServices.checkLocalPath('root', 'listerr', undefined) === undefined,
@@ -515,8 +534,71 @@ check(await boardServices.checkLocalPath('root', 'listerr', undefined) === undef
 check(await boardServices.checkLocalPath('root', 'src/unity-integration/Assets/Plugins/CUE4Parse/', undefined) === true,
   'a nested folder scope with a trailing slash is not reported as present')
 check(pathCalls[pathCalls.length - 1]?.[0] === 'list'
-  && pathCalls[pathCalls.length - 1]?.[2] === 'src/unity-integration/Assets/Plugins/CUE4Parse',
+  && locationPath(pathCalls[pathCalls.length - 1]) === '/work/repo/src/unity-integration/Assets/Plugins/CUE4Parse',
 'a folder scope did not delegate to the workspace list: ' + JSON.stringify(pathCalls[pathCalls.length - 1]))
+check(await boardServices.checkLocalPath('session-no-cwd', 'file.js', undefined) === undefined,
+  'a relative path without a working directory produced a verdict')
+
+// An open Session binding supplies its working directory and execution host.
+const remoteSession = {
+  projections: {
+    faceOf: key => ({
+      getSnapshot: () => (key === 'workingDirectoryHost' ? { id: 'dev-01', cwd: '/srv/app' } : undefined),
+    }),
+  },
+  workingDirectory: () => '/srv/app',
+}
+const windowsSession = {
+  projections: {
+    faceOf: key => ({ getSnapshot: () => (key === 'workingDirectoryHost' ? null : undefined) }),
+  },
+  workingDirectory: () => 'C:\\repo',
+}
+ctxGet = name => {
+  if (name === 'remote') return { workspaceFiles: fakeWorkspaceFiles }
+  if (name === 'sessions') {
+    return {
+      list: sessionsService.list,
+      binding: id => (id === 'session-r'
+        ? { session: remoteSession }
+        : (id === 'session-w' ? { session: windowsSession } : undefined)),
+    }
+  }
+  return undefined
+}
+check(await boardServices.checkLocalPath('session-r', 'sub/file.ts', undefined) === true,
+  'a remote-host relative file path is not checked')
+check(locationPath(pathCalls[pathCalls.length - 1]) === '/srv/app/sub/file.ts'
+  && locationHost(pathCalls[pathCalls.length - 1]) === 'dev-01',
+'a remote-host file location lost its host or absolute path: ' + JSON.stringify(pathCalls[pathCalls.length - 1]))
+check(await boardServices.checkLocalPath('session-w', 'src\\a.ts', undefined) === true,
+  'a Windows relative file path is not checked')
+check(locationPath(pathCalls[pathCalls.length - 1]) === 'C:/repo/src/a.ts'
+  && locationHost(pathCalls[pathCalls.length - 1]) === undefined,
+'a Windows path did not join the working directory: ' + JSON.stringify(pathCalls[pathCalls.length - 1]))
+
+// The optional remote namespaces are read through the remote service property
+// (and the associated colon key when that property is absent).
+const costRemote = {
+  getSessionCost: async () => ({ ok: true, value: { own: { cost: 1.5, apiCost: 0.5 }, found: true } }),
+}
+const settingsRemote = {
+  describe: async () => ({
+    ok: true,
+    value: { namespaces: [{ ns: 'agent-team-viewer', value: { agentsLimit: 5 } }] },
+  }),
+}
+ctxGet = name => (name === 'remote' ? { costMeter: costRemote, settings: settingsRemote } : undefined)
+const costs = await boardServices.loadCosts(['session-a'])
+check(costs?.['session-a']?.equivalentUsd === 1.5 && costs?.['session-a']?.realUsd === 0.5,
+  'the cost remote is not read from the remote service property')
+check(await boardServices.pluginLimit() === 5, 'the settings remote is not read from the remote service property')
+ctxGet = name => (name === 'remote:costMeter'
+  ? costRemote
+  : (name === 'remote:settings' ? settingsRemote : undefined))
+check((await boardServices.loadCosts(['session-a']))?.['session-a']?.equivalentUsd === 1.5,
+  'the cost remote does not fall back to its associated colon key')
+check(await boardServices.pluginLimit() === 5, 'the settings remote does not fall back to its associated colon key')
 ctxGet = () => undefined
 check(await boardServices.checkLocalPath('root', 'src/client', undefined) === undefined,
   'the checker reports a verdict without the workspace-files Remote')
@@ -3512,9 +3594,9 @@ ctx.get = name => (name === 'sidebarRight'
     openTab: kind => { navigation.tabs.push(kind) },
     openResource: address => { navigation.resources.push(address) },
   }
-  : undefined)
+  : (name === 'sessions' ? sessionsService : undefined))
 boardServices.openFileLink('root', 'src/client')
-check(navigation.resources[0] === 'dsh-resource://file/session/root/src/client',
+check(navigation.resources[0] === 'dsh-resource://file/session/root//work/repo/src/client',
   'a file write scope did not become a file resource: ' + String(navigation.resources[0]))
 boardServices.openFileLink('root', 'C:\\work\\file name.ts')
 check(navigation.resources[1] === 'dsh-resource://file/session/root/C:/work/file%20name.ts',
@@ -3527,6 +3609,23 @@ boardServices.openFileLink('root', '')
 boardServices.openFileLink('', 'src/client')
 check(navigation.tabs.length === 2 && navigation.resources.length === 2,
   'an empty scope or session id was treated as a link')
+ctx.get = name => (name === 'sidebarRight'
+  ? {
+    openTab: kind => { navigation.tabs.push(kind) },
+    openResource: address => { navigation.resources.push(address) },
+  }
+  : (name === 'sessions'
+    ? {
+      list: sessionsService.list,
+      binding: id => (id === 'session-r' ? { session: remoteSession } : undefined),
+    }
+    : undefined))
+boardServices.openFileLink('session-r', 'README.md')
+check(navigation.resources[2] === 'dsh-resource://file/session/session-r//srv/app/README.md?host=dev-01',
+  'a remote-host file scope lost its absolute path or host: ' + String(navigation.resources[2]))
+boardServices.openFileLink('session-unknown', 'README.md')
+check(navigation.tabs[2] === 'files',
+  'a file scope without a known working directory did not fall back to the Files page')
 ctx.get = previousGet
 
 /* --- Agent cards: a failed last turn marks the row -------------------- */

@@ -117,7 +117,7 @@ Subagents 菜单本身就会绘制团队任务看板，而改写任务的唯一�
 
 ## 兼容性
 
-- `engines.dsh`：`>=0.2.1-rc.5 <0.3.0`。
+- `engines.dsh`：`^0.4.0-rc.1`。
 - 只依赖 DSH 自带的客户端包：`@deepseek-ai/dsh-client-ui-conversation`、`@deepseek-ai/dsh-client-ui-sidebar-right`、`@deepseek-ai/dsh-client-ui-session` 和 `@deepseek-ai/dsh-client-locale`。
 - 不依赖 Agent Team 界面包：直接读取 `agentTeam` 投影。
 - [`dsh-cost-meter`](https://github.com/Han-1413141/dsh-cost-meter) 为可选依赖；未安装时除金额外一切照常。

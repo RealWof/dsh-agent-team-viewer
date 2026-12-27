@@ -17,6 +17,9 @@ All notable changes to this plugin are documented here. The format follows
 
 ### Changed
 
+- Compatibility with DSH 0.4: the declared range is now `engines.dsh` `^0.4.0-rc.1`,
+  task write-scope links use absolute paths and carry the selected execution host, and workspace checks
+  and optional cost and settings remotes follow the 0.4 location-object and associated-service APIs.
 - A board that is not on screen pauses while its tree is idle: switching to another Session,
   selecting another tab in the right sidebar or collapsing the panel keeps its state and cached
   data without timers, polling or job watchers. While an agent is running or a background job is

@@ -159,7 +159,7 @@ Team у агентов, а доска следует той же долговр�
 
 ## Совместимость
 
-- `engines.dsh`: `>=0.2.1-rc.5 <0.3.0`.
+- `engines.dsh`: `^0.4.0-rc.1`.
 - Используются только клиентские пакеты, поставляемые с DSH:
   `@deepseek-ai/dsh-client-ui-conversation`, `@deepseek-ai/dsh-client-ui-sidebar-right`,
   `@deepseek-ai/dsh-client-ui-session` и `@deepseek-ai/dsh-client-locale`.

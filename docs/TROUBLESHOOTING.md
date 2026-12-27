@@ -13,7 +13,7 @@ Start with the [install guide](INSTALL.md); for development and packaging questi
 | A local `link:` install does not show a rebuilt UI | Rebuild `client.js` with `npm run build` and refresh the page. Restart DSH after changing host code; `files` does not filter a linked checkout. |
 | Install prompts for build approval | This package has no `prepare`/`postinstall` script. If a prompt appears, the installed package is not this one; check the source and remove it. |
 | `restart-required` or a failed activation after updating | Restart the app, then reinstall. A replaced package needs a fresh process to load the new JavaScript. |
-| Version rejected by the host | The declared range is `engines.dsh` `>=0.2.1-rc.5 <0.3.0`. Upgrade DSH or install a plugin version that matches; older hosts lack the Jobs client API. |
+| Version rejected by the host | The declared range is `engines.dsh` `^0.4.0-rc.1`. Upgrade DSH or install a plugin version that matches; older hosts lack the 0.4 Workspace Files API and associated service keys. |
 
 To uninstall, use **Settings → Plugins → Agent Team viewer → Remove**, or
 `dsh plugin --profile web remove dsh-agent-team-viewer` (desktop: `--profile desktop`). Disabling the

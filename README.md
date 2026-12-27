@@ -158,7 +158,7 @@ eight languages, and this README exists in English, Chinese and Russian.
 
 ## Compatibility
 
-- `engines.dsh`: `>=0.2.1-rc.5 <0.3.0`.
+- `engines.dsh`: `^0.4.0-rc.1`.
 - Uses only client packages shipped with DSH: `@deepseek-ai/dsh-client-ui-conversation`,
   `@deepseek-ai/dsh-client-ui-sidebar-right`, `@deepseek-ai/dsh-client-ui-session` and
   `@deepseek-ai/dsh-client-locale`.

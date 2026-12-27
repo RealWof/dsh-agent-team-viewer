@@ -170,4 +170,4 @@
     const STATS_STATUSES = { in_progress: true, completed: true }
 
     /** Cost namespace of the optional cost-meter plugin, if the profile has it. */
-    const COST_REMOTE = 'remote.costMeter'
+    const COST_REMOTE = 'remote:costMeter'
