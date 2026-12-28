@@ -2028,6 +2028,14 @@
         return undefined
       }, [awake, hasWork, pull])
 
+      // A third-party Remote namespace can mount after this board does. Re-pull
+      // when the optional cost-meter namespace appears or leaves so an idle
+      // board does not stay on "cost plugin missing".
+      useEffect(() => {
+        if (awake !== true || typeof services.subscribeCosts !== 'function') return undefined
+        return services.subscribeCosts(() => { pull(false) })
+      }, [awake, pull, services])
+
       useEffect(() => {
         if (awake !== true || hasWork !== true) return undefined
         const timer = window.setInterval(() => { pull(false) }, REFRESH_MS)
